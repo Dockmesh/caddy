@@ -7,6 +7,10 @@ updates:
     groups:
       caddy-modules:
         patterns: ['*']
+    # A new Caddy minor is a new track, which needs a Dockmesh release.
+    ignore:
+      - dependency-name: github.com/caddyserver/caddy/v2
+        update-types: [version-update:semver-major, version-update:semver-minor]
 
   - package-ecosystem: docker
     directory: /

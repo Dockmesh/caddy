@@ -2,6 +2,10 @@
 # (release.yml@refs/heads/main) are the signing identity that Dockmesh
 # servers check, so publishing and signing stay in this file: a reusable
 # workflow would sign with its own identity.
+#
+# channel=test runs the same pipeline from a branch other than main against
+# the channel-test release and ghcr.io/dockmesh/caddy-test. Its signatures
+# carry the branch identity, so no server accepts them.
 name: release
 
 on:
@@ -19,10 +23,18 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: build, report (canary result), promote (skip checks), kill (kill switch), tick
+        description: build, daily (the daily check), report (canary result), promote (skip checks), kill (kill switch), tick
         type: choice
-        options: [build, report, promote, kill, tick]
+        options: [build, daily, report, promote, kill, tick]
         default: build
+      channel:
+        description: live (main only) or test (any other branch; nothing a server follows)
+        type: choice
+        options: [live, test]
+        default: live
+      caddy_version:
+        description: Test channel only - build this Caddy version instead of the newest patch (build)
+        type: string
       image:
         description: Which image the action applies to
         type: choice
@@ -55,14 +67,16 @@ on:
 permissions: {}
 
 env:
-  IMAGE_REPO: ghcr.io/dockmesh/caddy
-  RELEASE_TAG: channel
+  TEST: ${{ inputs.channel == 'test' }}
+  IMAGE_REPO: ${{ inputs.channel == 'test' && 'ghcr.io/dockmesh/caddy-test' || 'ghcr.io/dockmesh/caddy' }}
+  RELEASE_TAG: ${{ inputs.channel == 'test' && 'channel-test' || 'channel' }}
   ISSUER: https://token.actions.githubusercontent.com
-  IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/heads/main
+  IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ inputs.channel == 'test' && github.ref || 'refs/heads/main' }}
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main'
+    # The live channel only from main, the test channel never from main.
+    if: (github.ref == 'refs/heads/main') != (inputs.channel == 'test')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -71,6 +85,7 @@ jobs:
       packages: read
     outputs:
       op: ${{ steps.plan.outputs.op }}
+      track: ${{ steps.plan.outputs.track }}
       build: ${{ steps.plan.outputs.build }}
       caddy_version: ${{ steps.plan.outputs.caddy_version }}
       go_toolchain: ${{ steps.plan.outputs.go_toolchain }}
@@ -104,9 +119,18 @@ jobs:
           IN_RESULT: ${{ inputs.result }}
           IN_SECURITY: ${{ inputs.security }}
           IN_REASON: ${{ inputs.reason }}
+          IN_CADDY: ${{ inputs.caddy_version }}
         run: |
           set -euo pipefail
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          pinned="$(awk '$1 == "github.com/caddyserver/caddy/v2" {sub(/^v/, "", $2); print $2}' build/go.mod)"
+          out track "${pinned%.*}.x"
+          if [ -n "$IN_CADDY" ]; then
+            if [ "$TEST" != true ] || [ "$ACTION" != build ]; then
+              echo "::error::caddy_version is for builds on the test channel only"; exit 1
+            fi
+            [[ "$IN_CADDY" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad caddy_version '$IN_CADDY'"; exit 1; }
+          fi
           # yes / no; any error other than "not found" stops the run.
           release_exists() {
             local err
@@ -129,6 +153,7 @@ jobs:
             case "$ACTION" in
             build)
               forced=true ;;
+            daily) ;;
             tick)
               out op tick; exit 0 ;;
             report|promote|kill)
@@ -165,16 +190,21 @@ jobs:
           # Builds and the daily check: compare what a build would use now
           # with what the current canary was built from.
           go build -o "$RUNNER_TEMP/channel" ./cmd/channel
-          channel() { "$RUNNER_TEMP/channel" "$@"; }
+          test_flag=()
+          if [ "$TEST" = true ]; then test_flag=(-test); fi
+          channel() { "$RUNNER_TEMP/channel" "$@" "${test_flag[@]}"; }
 
-          pinned="$(awk '$1 == "github.com/caddyserver/caddy/v2" {sub(/^v/, "", $2); print $2}' build/go.mod)"
           minor="${pinned%.*}"
-          track="$minor.x"
           caddy="$(curl -fsS https://proxy.golang.org/github.com/caddyserver/caddy/v2/@v/list |
             grep -E "^v${minor//./\\.}\.[0-9]+$" | sed 's/^v//' | sort -V | tail -n 1 || true)"
           if [ -z "$caddy" ] || [ "$(printf '%s\n%s\n' "$pinned" "$caddy" | sort -V | tail -n 1)" != "$caddy" ]; then
             caddy="$pinned"
           fi
+          if [ -n "$IN_CADDY" ]; then
+            caddy="$IN_CADDY"
+          fi
+          # Never moves to another minor: that is a track change in Dockmesh.
+          track="${caddy%.*}.x"
 
           builder_go="$(sed -n 's/.* golang:\([0-9.]*\)-alpine.*/\1/p' Dockerfile | head -n 1)"
           gotc="go$builder_go"
@@ -292,7 +322,7 @@ jobs:
 
   publish:
     needs: [plan, image]
-    if: needs.plan.outputs.build == 'true' && github.ref == 'refs/heads/main'
+    if: needs.plan.outputs.build == 'true' && (github.ref == 'refs/heads/main') != (inputs.channel == 'test')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -303,11 +333,11 @@ jobs:
       DIGEST: ${{ needs.image.outputs.digest }}
       VERSION: ${{ needs.image.outputs.version }}
     steps:
-      - name: Only a run for the current main publishes
+      - name: Only a run for the current head of its branch publishes
         run: |
-          head="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          head="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_REF" | cut -f1)"
           if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "::error::main is at $head, this run is for $GITHUB_SHA; an older run (or a re-run of one) never publishes"
+            echo "::error::$GITHUB_REF is at $head, this run is for $GITHUB_SHA; an older run (or a re-run of one) never publishes"
             exit 1
           fi
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -339,7 +369,7 @@ jobs:
   channel:
     needs: [plan, image, official, publish]
     if: >-
-      always() && github.ref == 'refs/heads/main' &&
+      always() && (github.ref == 'refs/heads/main') != (inputs.channel == 'test') &&
       needs.plan.result == 'success' && needs.plan.outputs.op != '' &&
       (needs.image.result == 'success' || needs.image.result == 'skipped') &&
       (needs.publish.result == 'success' || needs.publish.result == 'skipped') &&
@@ -350,17 +380,17 @@ jobs:
     # newer one; dispatchers check the manifest and re-dispatch when their
     # run ends cancelled or failed.
     concurrency:
-      group: channel-manifest
+      group: channel-manifest${{ inputs.channel == 'test' && '-test' || '' }}
       cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
     steps:
-      - name: Only a run for the current main publishes
+      - name: Only a run for the current head of its branch publishes
         run: |
-          head="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          head="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_REF" | cut -f1)"
           if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "::error::main is at $head, this run is for $GITHUB_SHA; an older run (or a re-run of one) never publishes"
+            echo "::error::$GITHUB_REF is at $head, this run is for $GITHUB_SHA; an older run (or a re-run of one) never publishes"
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -412,9 +442,11 @@ jobs:
         run: |
           set -euo pipefail
           go build -o "$RUNNER_TEMP/channel" ./cmd/channel
+          test_flag=()
+          if [ "$TEST" = true ]; then test_flag=(-test); fi
           changed=false
           apply() {
-            "$RUNNER_TEMP/channel" "$@" -in work.json -out next.json | tee step.out
+            "$RUNNER_TEMP/channel" "$@" "${test_flag[@]}" -in work.json -out next.json | tee step.out
             if grep -qx 'changed=true' step.out; then
               mv next.json work.json
               changed=true
@@ -449,7 +481,7 @@ jobs:
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           if [ "$changed" = true ]; then
             mv work.json channel.json
-            "$RUNNER_TEMP/channel" validate -in channel.json
+            "$RUNNER_TEMP/channel" validate "${test_flag[@]}" -in channel.json
             if [ -f cur/channel.json ]; then
               old="$(jq .serial cur/channel.json)"
               new="$(jq .serial channel.json)"
@@ -479,10 +511,100 @@ jobs:
             exit 1
           fi
 
-          if [ "$EXISTS" != true ]; then
+          if [ "$EXISTS" != true ] && [ "$TEST" = true ]; then
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Test channel manifest (no server follows it)" \
+              --notes "Manifest of the test channel, signed with a branch identity that servers refuse. See docs/channel-manifest.md."
+          elif [ "$EXISTS" != true ]; then
             gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target main --latest \
               --title "Channel manifest" \
               --notes "Signed channel manifest for Dockmesh proxy image updates. See docs/channel-manifest.md."
           fi
           gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber \
             channel.json channel.json.sigstore.json
+
+  # status.json next to the manifest, for monitoring: this run's result,
+  # the newest failed run, manifest expiry, channels and whether Caddy
+  # released a minor past the track. Unsigned; servers never read it.
+  status:
+    needs: [plan, image, official, publish, channel]
+    if: >-
+      always() && (github.ref == 'refs/heads/main') != (inputs.channel == 'test') &&
+      (needs.plan.result != 'success' || needs.plan.outputs.op != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Write and publish status.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          ACTION: ${{ inputs.action }}
+          TRACK: ${{ needs.plan.outputs.track }}
+        run: |
+          set -euo pipefail
+          result=success
+          if jq -e '[.[].result] | any(. == "failure")' <<< "$NEEDS" > /dev/null; then
+            result=failure
+          fi
+          case "$EVENT" in
+          schedule) if [ "$SCHEDULE" = "7 * * * *" ]; then trigger=hourly; else trigger=daily; fi ;;
+          workflow_dispatch) trigger="dispatch:$ACTION" ;;
+          *) trigger="$EVENT" ;;
+          esac
+          if [ -z "$TRACK" ]; then
+            pinned="$(awk '$1 == "github.com/caddyserver/caddy/v2" {sub(/^v/, "", $2); print $2}' build/go.mod)"
+            TRACK="${pinned%.*}.x"
+          fi
+
+          if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::warning::no $RELEASE_TAG release yet; status.json not published"
+            exit 0
+          fi
+          mkdir cur
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D cur -p channel.json || true
+          curl -fsS https://proxy.golang.org/github.com/caddyserver/caddy/v2/@v/list > versions.txt ||
+            echo "::warning::cannot read Caddy releases from the Go proxy"
+          gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --branch "$GITHUB_REF_NAME" --limit 50 \
+            --json databaseId,url,conclusion,createdAt > runs.json
+
+          test_flag=()
+          if [ "$TEST" = true ]; then test_flag=(-test); fi
+          go run ./cmd/channel status "${test_flag[@]}" -in cur/channel.json -out status.json \
+            -runs runs.json -upstream versions.txt -track "$TRACK" -result "$result" -trigger "$trigger" \
+            -run-id "$GITHUB_RUN_ID" -run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          cat status.json
+          if [ "$(jq -r '.upstream.new_minor' status.json)" != "" ]; then
+            echo "::notice::Caddy $(jq -r .upstream.newest status.json) is out; moving to it needs a track change in Dockmesh"
+          fi
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber status.json
+
+  # GitHub disables scheduled workflows of a public repository after 60
+  # days without repository activity, and the manifest expires 7 days
+  # after the last signature. The enable call sets the workflow active.
+  keepalive:
+    if: >-
+      (github.ref == 'refs/heads/main') != (inputs.channel == 'test') &&
+      (github.event.schedule == '37 4 * * *' || inputs.action == 'daily')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Keep the scheduled release workflow enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/enable"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml" --jq '"release.yml is \(.state)"'

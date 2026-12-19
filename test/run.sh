@@ -73,9 +73,9 @@ if [ "$official" -eq 0 ]; then
 	pass "all ${#modules[@]} DNS modules present"
 
 	# Dockmesh's OVH module signs in with a service account; the community
-	# module registered under the same ID can't.
-	caddy_offline "$image" list-modules --packages |
-		grep -Eq '^dns\.providers\.ovh[[:space:]]+github\.com/dockmesh/caddy/build/ovh$' ||
+	# module registered under the same ID can't. Caddy prints no package
+	# for modules of the main module, which build/ovh is part of.
+	caddy_offline "$image" list-modules --packages | grep -qx 'dns\.providers\.ovh' ||
 		fail "dns.providers.ovh is not the Dockmesh module"
 	pass "dns.providers.ovh is the Dockmesh module with OAuth2"
 

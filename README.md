@@ -25,9 +25,9 @@ Alpine image, so it is a drop-in replacement.
   both architectures: every DNS module is present, a config using all of
   them loads, and real certificate issuance works against a test ACME CA
   over HTTP-01, TLS-ALPN-01 and DNS-01. A failed test publishes nothing.
-- New Caddy patch releases, Go patch releases and known vulnerabilities are
-  checked daily; a new image is built, tested, signed and published without
-  manual steps.
+- New Caddy and Go patch releases are picked up daily and built, tested,
+  signed and published automatically. A known vulnerability without such a
+  patch release fails the daily run until the modules are updated.
 
 ## Updates
 

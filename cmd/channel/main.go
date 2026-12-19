@@ -43,7 +43,7 @@ func run(args []string, now time.Time) error {
 	check := fl.String("check", "", "canary check name (lab or gate)")
 	result := fl.String("result", "", "pass or fail")
 	reason := fl.String("reason", "", "why the kill switch was used")
-	field := fl.String("field", "", "show: canary.digest, canary.version, canary.go, canary.caddy, stable.digest, withdrawn")
+	field := fl.String("field", "", "show: canary.digest, canary.version, canary.go, canary.caddy, stable.digest, withdrawn (withdrawn uses -version and -go)")
 	nowFlag := fl.String("now", "", "override the current time (RFC 3339, tests only)")
 	if err := fl.Parse(args[1:]); err != nil {
 		return err
@@ -74,11 +74,11 @@ func run(args []string, now time.Time) error {
 		return show(m, *image, *track, *field, *version, *goVersion)
 	case "canary":
 		before := snapshot(m)
-		in := &channel.Inputs{Caddy: *version, Go: *goVersion, Commit: *commit}
+		inputs := &channel.Inputs{Caddy: *version, Go: *goVersion, Commit: *commit}
 		if *image == channel.ImageOfficial {
-			in = &channel.Inputs{Caddy: *version}
+			inputs = &channel.Inputs{Caddy: *version}
 		}
-		if err := m.Canary(*image, *version, *digest, *security, in, now); err != nil {
+		if err := m.Canary(*image, *version, *digest, *security, inputs, now); err != nil {
 			return err
 		}
 		changed = snapshot(m) != before
@@ -155,21 +155,24 @@ func snapshot(m *channel.Manifest) string {
 
 func show(m *channel.Manifest, image, track, field, caddy, goVersion string) error {
 	tr := m.Images[image].Tracks[track]
+	c := tr.Canary
 	var v string
 	switch field {
-	case "canary.digest", "canary.version", "canary.go", "canary.caddy":
-		if tr.Canary == nil {
-			break
+	case "canary.digest":
+		if c != nil {
+			v = c.Digest
 		}
-		switch field {
-		case "canary.digest":
-			v = tr.Canary.Digest
-		case "canary.version":
-			v = tr.Canary.Version
-		default:
-			if tr.Canary.Inputs != nil {
-				v = map[string]string{"canary.go": tr.Canary.Inputs.Go, "canary.caddy": tr.Canary.Inputs.Caddy}[field]
-			}
+	case "canary.version":
+		if c != nil {
+			v = c.Version
+		}
+	case "canary.go":
+		if c != nil && c.Inputs != nil {
+			v = c.Inputs.Go
+		}
+	case "canary.caddy":
+		if c != nil && c.Inputs != nil {
+			v = c.Inputs.Caddy
 		}
 	case "stable.digest":
 		if tr.Stable != nil {

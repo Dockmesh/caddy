@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -41,8 +42,8 @@ var Repositories = map[string]string{
 // to stable.
 var RequiredChecks = []string{"lab", "gate"}
 
-// Rollout schedules: stable starts at Start percent and reaches 100 after
-// Duration.
+// Schedule is a rollout: stable starts at Start percent and reaches 100
+// after Duration.
 type Schedule struct {
 	Start    int
 	Duration time.Duration
@@ -81,7 +82,7 @@ type Release struct {
 	Security bool      `json:"security"`
 	Since    time.Time `json:"since"`
 	Rollout  Rollout   `json:"rollout"`
-	// Checks holds canary results by check name ("pass" or "fail").
+	// Checks holds the canary checks that passed, by name.
 	Checks map[string]string `json:"checks,omitempty"`
 	Inputs *Inputs           `json:"inputs,omitempty"`
 }
@@ -124,11 +125,7 @@ func TrackOf(version string) (string, error) {
 	if !versionRe.MatchString(version) {
 		return "", fmt.Errorf("version %q is not MAJOR.MINOR.PATCH", version)
 	}
-	i := len(version) - 1
-	for version[i] != '.' {
-		i--
-	}
-	return version[:i] + ".x", nil
+	return version[:strings.LastIndexByte(version, '.')] + ".x", nil
 }
 
 // New returns an empty manifest; Finish gives it a serial and expiry.

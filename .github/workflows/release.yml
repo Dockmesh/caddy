@@ -121,7 +121,9 @@ jobs:
               [[ "$IN_TRACK" =~ ^[0-9]+\.[0-9]+\.x$ ]] || { echo "::error::bad track '$IN_TRACK'"; exit 1; }
               if [ "$ACTION" = report ]; then
                 [[ "$IN_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest"; exit 1; }
-                [ "$IN_CHECK" != none ] && [ "$IN_RESULT" != none ] || { echo "::error::report needs check and result"; exit 1; }
+                if [ "$IN_CHECK" = none ] || [ "$IN_RESULT" = none ]; then
+                  echo "::error::report needs check and result"; exit 1
+                fi
               fi
               if [ "$ACTION" = kill ] && [ -z "$IN_REASON" ]; then
                 echo "::error::kill needs a reason"; exit 1

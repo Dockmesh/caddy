@@ -296,7 +296,7 @@ func TestParseValidates(t *testing.T) {
 		name, from, to string
 	}{
 		{"schema", `"schema_version": 1`, `"schema_version": 2`},
-		{"serial", `"serial": ` + itoa(good.Serial), `"serial": 0`},
+		{"serial", `"serial": ` + strconv.FormatInt(good.Serial, 10), `"serial": 0`},
 		{"repository", `"ghcr.io/dockmesh/caddy"`, `"ghcr.io/someone/caddy"`},
 		{"track", `"2.11.x"`, `"latest"`},
 		{"digest", dB, "sha256:zz"},
@@ -313,8 +313,4 @@ func TestParseValidates(t *testing.T) {
 			}
 		})
 	}
-}
-
-func itoa(n int64) string {
-	return strconv.FormatInt(n, 10)
 }

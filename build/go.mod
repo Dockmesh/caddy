@@ -10,6 +10,7 @@ require (
 	github.com/caddy-dns/route53 v1.6.3
 	github.com/caddyserver/caddy/v2 v2.11.9
 	github.com/libdns/duckdns v0.3.0
+	github.com/libdns/libdns v1.1.1
 )
 
 require (
@@ -96,7 +97,6 @@ require (
 	github.com/libdns/cloudflare v0.2.2 // indirect
 	github.com/libdns/googleclouddns v1.2.0 // indirect
 	github.com/libdns/hetzner/v2 v2.0.1 // indirect
-	github.com/libdns/libdns v1.1.1 // indirect
 	github.com/libdns/ovh v1.1.1 // indirect
 	github.com/libdns/route53 v1.6.3 // indirect
 	github.com/manifoldco/promptui v0.9.0 // indirect

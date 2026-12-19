@@ -4,12 +4,19 @@
 package duckdns
 
 import (
+	"context"
 	"errors"
+	"net/url"
+	"strings"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/libdns/duckdns"
+	"github.com/libdns/libdns"
 )
+
+// DuckDNS tokens are UUIDs.
+const tokenLength = 36
 
 // Provider wraps the libdns DuckDNS provider.
 type Provider struct{ *duckdns.Provider }
@@ -35,7 +42,46 @@ func (p *Provider) Provision(caddy.Context) error {
 	if p.Provider.APIToken == "" {
 		return errors.New("duckdns: api_token is required")
 	}
+	if len(p.Provider.APIToken) != tokenLength {
+		return errors.New("duckdns: api_token must be the 36-character token from duckdns.org")
+	}
 	return nil
+}
+
+// The libdns provider puts the token (and request URLs carrying it) into
+// its errors, which Caddy logs on every failed issuance or renewal.
+
+func (p *Provider) GetRecords(ctx context.Context, zone string) ([]libdns.Record, error) {
+	recs, err := p.Provider.GetRecords(ctx, zone)
+	return recs, p.redact(err)
+}
+
+func (p *Provider) AppendRecords(ctx context.Context, zone string, recs []libdns.Record) ([]libdns.Record, error) {
+	recs, err := p.Provider.AppendRecords(ctx, zone, recs)
+	return recs, p.redact(err)
+}
+
+func (p *Provider) SetRecords(ctx context.Context, zone string, recs []libdns.Record) ([]libdns.Record, error) {
+	recs, err := p.Provider.SetRecords(ctx, zone, recs)
+	return recs, p.redact(err)
+}
+
+func (p *Provider) DeleteRecords(ctx context.Context, zone string, recs []libdns.Record) ([]libdns.Record, error) {
+	recs, err := p.Provider.DeleteRecords(ctx, zone, recs)
+	return recs, p.redact(err)
+}
+
+func (p *Provider) redact(err error) error {
+	tok := p.Provider.APIToken
+	if err == nil || tok == "" {
+		return err
+	}
+	msg := err.Error()
+	clean := strings.ReplaceAll(strings.ReplaceAll(msg, tok, "REDACTED"), url.QueryEscape(tok), "REDACTED")
+	if clean == msg {
+		return err
+	}
+	return errors.New(clean)
 }
 
 // UnmarshalCaddyfile sets up the provider from Caddyfile tokens:
@@ -85,4 +131,8 @@ func (p *Provider) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 var (
 	_ caddyfile.Unmarshaler = (*Provider)(nil)
 	_ caddy.Provisioner     = (*Provider)(nil)
+	_ libdns.RecordAppender = (*Provider)(nil)
+	_ libdns.RecordDeleter  = (*Provider)(nil)
+	_ libdns.RecordGetter   = (*Provider)(nil)
+	_ libdns.RecordSetter   = (*Provider)(nil)
 )

@@ -4,12 +4,14 @@
 package channel
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,7 +25,17 @@ const (
 	// ResignAfter is when an unchanged manifest is signed again.
 	ResignAfter = 24 * time.Hour
 
-	maxWithdrawn = 20
+	maxWithdrawn = 100
+)
+
+var (
+	// ErrWithdrawn: the digest was withdrawn and never enters a channel again.
+	ErrWithdrawn = errors.New("digest was withdrawn")
+	// ErrOlder: the image is older than what the track already runs. A
+	// re-run of an old release run must not roll servers back.
+	ErrOlder = errors.New("image is older than the current release of the track")
+	// ErrStale: the request names a digest that is no longer in the channel.
+	ErrStale = errors.New("digest is no longer in the channel")
 )
 
 // Image keys in Manifest.Images.
@@ -247,16 +259,62 @@ func (m *Manifest) setTrack(image, track string, t Track) {
 	m.Images[image].Tracks[track] = t
 }
 
-// IsWithdrawn reports whether an image with these inputs was withdrawn
-// before, so the daily check doesn't rebuild a known bad combination.
-func (m *Manifest) IsWithdrawn(image, track string, in Inputs) bool {
+// IsWithdrawn reports whether an image built from this Caddy and Go
+// version was withdrawn before, so the daily check doesn't rebuild a known
+// bad combination. The commit is ignored: the daily build of the same
+// versions runs from whatever main is at.
+func (m *Manifest) IsWithdrawn(image, track, caddy, goVersion string) bool {
 	tr := m.Images[image].Tracks[track]
 	for _, w := range tr.Withdrawn {
-		if w.Inputs != nil && *w.Inputs == in {
+		if w.Inputs != nil && w.Inputs.Caddy == caddy && w.Inputs.Go == goVersion {
 			return true
 		}
 	}
 	return false
+}
+
+// DigestWithdrawn reports whether digest is on the withdrawn list.
+func (m *Manifest) DigestWithdrawn(image, track, digest string) bool {
+	for _, w := range m.Images[image].Tracks[track].Withdrawn {
+		if w.Digest == digest {
+			return true
+		}
+	}
+	return false
+}
+
+// olderThan reports whether the image (version, goVersion) is older than
+// r: a lower Caddy patch, or the same patch built with an older Go.
+func olderThan(version, goVersion string, r *Release) bool {
+	if r == nil {
+		return false
+	}
+	if c := compareDotted(version, r.Version); c != 0 {
+		return c < 0
+	}
+	if goVersion == "" || r.Inputs == nil || r.Inputs.Go == "" {
+		return false
+	}
+	return compareDotted(strings.TrimPrefix(goVersion, "go"), strings.TrimPrefix(r.Inputs.Go, "go")) < 0
+}
+
+// compareDotted compares dotted numeric versions; a part that isn't a
+// number compares as 0.
+func compareDotted(a, b string) int {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < max(len(pa), len(pb)); i++ {
+		var x, y int
+		if i < len(pa) {
+			x, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			y, _ = strconv.Atoi(pb[i])
+		}
+		if x != y {
+			return cmp.Compare(x, y)
+		}
+	}
+	return 0
 }
 
 // Canary puts a new image into the canary channel. Its previous digest is
@@ -273,16 +331,21 @@ func (m *Manifest) Canary(image, version, digest string, security bool, in *Inpu
 	if err != nil {
 		return err
 	}
-	for _, w := range tr.Withdrawn {
-		if w.Digest == digest {
-			return fmt.Errorf("%s was withdrawn (%s)", digest, w.Reason)
-		}
+	if m.DigestWithdrawn(image, track, digest) {
+		return fmt.Errorf("%s: %w", digest, ErrWithdrawn)
 	}
 	if tr.Canary != nil && tr.Canary.Digest == digest {
 		return nil
 	}
 	if tr.Stable != nil && tr.Stable.Digest == digest {
 		return fmt.Errorf("%s is already stable", digest)
+	}
+	goVersion := ""
+	if in != nil {
+		goVersion = in.Go
+	}
+	if olderThan(version, goVersion, tr.Stable) || olderThan(version, goVersion, tr.Canary) {
+		return fmt.Errorf("%s %s: %w", version, goVersion, ErrOlder)
 	}
 	var prev *Ref
 	if tr.Stable != nil {
@@ -347,24 +410,33 @@ func (m *Manifest) Report(image, track, digest, check string, pass bool, now tim
 	if tr.Stable != nil && tr.Stable.Digest == digest {
 		return ResultRecorded, nil
 	}
-	if err := m.Promote(image, track, now); err != nil {
+	if err := m.Promote(image, track, digest, now); err != nil {
 		return "", err
 	}
 	return ResultPromoted, nil
 }
 
 // Promote makes the canary the stable release and starts its rollout.
-func (m *Manifest) Promote(image, track string, now time.Time) error {
+// digest must be the current canary, so repeating an old request can't
+// promote whatever is on canary by then.
+func (m *Manifest) Promote(image, track, digest string, now time.Time) error {
 	tr, err := m.track(image, track)
 	if err != nil {
 		return err
 	}
-	if tr.Canary == nil {
-		return fmt.Errorf("%s %s has no canary", image, track)
+	if tr.Canary == nil || tr.Canary.Digest != digest {
+		return fmt.Errorf("%s: %w", digest, ErrStale)
 	}
 	c := tr.Canary
 	if tr.Stable != nil && tr.Stable.Digest == c.Digest {
 		return fmt.Errorf("%s is already stable", c.Digest)
+	}
+	goVersion := ""
+	if c.Inputs != nil {
+		goVersion = c.Inputs.Go
+	}
+	if olderThan(c.Version, goVersion, tr.Stable) {
+		return fmt.Errorf("%s %s: %w", c.Version, goVersion, ErrOlder)
 	}
 	var prev *Ref
 	if tr.Stable != nil {
@@ -393,17 +465,18 @@ func (m *Manifest) Promote(image, track string, now time.Time) error {
 	return nil
 }
 
-// Kill is the kill switch: stable goes back to its previous digest, the
-// current one is withdrawn and the rollout stops at 0 %.
-func (m *Manifest) Kill(image, track, reason string, now time.Time) error {
+// Kill is the kill switch: stable goes back to its previous digest, digest
+// is withdrawn and the rollout stops at 0 %. digest must be the current
+// stable one, so repeating an old kill doesn't hit a newer release.
+func (m *Manifest) Kill(image, track, digest, reason string, now time.Time) error {
 	tr, err := m.track(image, track)
 	if err != nil {
 		return err
 	}
-	if tr.Stable == nil {
-		return fmt.Errorf("%s %s has no stable release", image, track)
+	if tr.Stable == nil || tr.Stable.Digest != digest {
+		return fmt.Errorf("%s: %w", digest, ErrStale)
 	}
-	return m.withdraw(image, track, tr.Stable.Digest, reason, now)
+	return m.withdraw(image, track, digest, reason, now)
 }
 
 func (m *Manifest) withdraw(image, track, digest, reason string, now time.Time) error {
@@ -440,6 +513,12 @@ func (m *Manifest) withdraw(image, track, digest, reason string, now time.Time) 
 	}
 	if w.Version == "" {
 		return fmt.Errorf("%s is neither canary nor stable in %s %s", digest, image, track)
+	}
+	if c := tr.Canary; c != nil && c.Previous != nil && c.Previous.Digest == digest {
+		c.Previous = nil
+		if tr.Stable != nil {
+			c.Previous = &Ref{Version: tr.Stable.Version, Digest: tr.Stable.Digest}
+		}
 	}
 	tr.Withdrawn = append(tr.Withdrawn, w)
 	if n := len(tr.Withdrawn); n > maxWithdrawn {

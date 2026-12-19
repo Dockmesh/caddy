@@ -36,14 +36,14 @@ func run(args []string, now time.Time) error {
 	image := fl.String("image", channel.ImageDockmesh, "dockmesh or official")
 	track := fl.String("track", "", "track, e.g. 2.11.x")
 	version := fl.String("version", "", "Caddy version of the new image")
-	digest := fl.String("digest", "", "image index digest")
+	digest := fl.String("digest", "", "image index digest (canary, report, promote, kill, show withdrawn-digest)")
 	security := fl.Bool("security", false, "the image fixes a security issue (faster rollout)")
 	goVersion := fl.String("go", "", "Go toolchain the image was built with")
 	commit := fl.String("commit", "", "source commit of the image")
 	check := fl.String("check", "", "canary check name (lab or gate)")
 	result := fl.String("result", "", "pass or fail")
 	reason := fl.String("reason", "", "why the kill switch was used")
-	field := fl.String("field", "", "show: canary.digest, canary.version, canary.go, canary.caddy, stable.digest, withdrawn (withdrawn uses -version and -go)")
+	field := fl.String("field", "", "show: canary.digest, canary.version, canary.go, canary.caddy, canary.commit, stable.digest, withdrawn (uses -version and -go), withdrawn-digest (uses -digest)")
 	nowFlag := fl.String("now", "", "override the current time (RFC 3339, tests only)")
 	if err := fl.Parse(args[1:]); err != nil {
 		return err
@@ -71,14 +71,19 @@ func run(args []string, now time.Time) error {
 		fmt.Println("ok")
 		return nil
 	case "show":
-		return show(m, *image, *track, *field, *version, *goVersion)
+		return show(m, *image, *track, *field, *version, *goVersion, *digest)
 	case "canary":
 		before := snapshot(m)
 		inputs := &channel.Inputs{Caddy: *version, Go: *goVersion, Commit: *commit}
 		if *image == channel.ImageOfficial {
 			inputs = &channel.Inputs{Caddy: *version}
 		}
-		if err := m.Canary(*image, *version, *digest, *security, inputs, now); err != nil {
+		err := m.Canary(*image, *version, *digest, *security, inputs, now)
+		if errors.Is(err, channel.ErrWithdrawn) {
+			fmt.Printf("::warning::not added to canary: %v\n", err)
+			err = nil
+		}
+		if err != nil {
 			return err
 		}
 		changed = snapshot(m) != before
@@ -97,16 +102,23 @@ func run(args []string, now time.Time) error {
 		}
 		fmt.Printf("result=%s\n", res)
 		changed = res != channel.ResultStale
-	case "promote":
-		if err := m.Promote(*image, *track, now); err != nil {
-			return err
+	case "promote", "kill":
+		var err error
+		if op == "promote" {
+			err = m.Promote(*image, *track, *digest, now)
+		} else {
+			if *reason == "" {
+				return errors.New("-reason is required")
+			}
+			err = m.Kill(*image, *track, *digest, *reason, now)
 		}
-		changed = true
-	case "kill":
-		if *reason == "" {
-			return errors.New("-reason is required")
+		if errors.Is(err, channel.ErrStale) {
+			fmt.Printf("::warning::nothing to do: %v\n", err)
+			fmt.Println("result=stale")
+			err = nil
+			break
 		}
-		if err := m.Kill(*image, *track, *reason, now); err != nil {
+		if err != nil {
 			return err
 		}
 		changed = true
@@ -153,7 +165,7 @@ func snapshot(m *channel.Manifest) string {
 	return string(b)
 }
 
-func show(m *channel.Manifest, image, track, field, caddy, goVersion string) error {
+func show(m *channel.Manifest, image, track, field, caddy, goVersion, digest string) error {
 	tr := m.Images[image].Tracks[track]
 	c := tr.Canary
 	var v string
@@ -174,12 +186,18 @@ func show(m *channel.Manifest, image, track, field, caddy, goVersion string) err
 		if c != nil && c.Inputs != nil {
 			v = c.Inputs.Caddy
 		}
+	case "canary.commit":
+		if c != nil && c.Inputs != nil {
+			v = c.Inputs.Commit
+		}
 	case "stable.digest":
 		if tr.Stable != nil {
 			v = tr.Stable.Digest
 		}
 	case "withdrawn":
-		v = fmt.Sprint(m.IsWithdrawn(image, track, channel.Inputs{Caddy: caddy, Go: goVersion}))
+		v = fmt.Sprint(m.IsWithdrawn(image, track, caddy, goVersion))
+	case "withdrawn-digest":
+		v = fmt.Sprint(m.DigestWithdrawn(image, track, digest))
 	default:
 		return fmt.Errorf("unknown -field %q", field)
 	}

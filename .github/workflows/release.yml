@@ -32,7 +32,7 @@ on:
         description: Track, e.g. 2.11.x (report, promote, kill)
         type: string
       digest:
-        description: Canary digest the result is for (report)
+        description: Digest the action is for (report and promote - the canary; kill - the stable one)
         type: string
       check:
         description: Canary check that reports (report)
@@ -66,6 +66,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: read
       packages: read
     outputs:
@@ -80,6 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -105,6 +107,18 @@ jobs:
         run: |
           set -euo pipefail
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          # yes / no; any error other than "not found" stops the run.
+          release_exists() {
+            local err
+            if err="$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json tagName 2>&1 > /dev/null)"; then
+              echo yes
+            elif grep -q "release not found" <<< "$err"; then
+              echo no
+            else
+              echo "::error::cannot read the $RELEASE_TAG release: $err" >&2
+              return 1
+            fi
+          }
 
           case "$EVENT" in
           push)
@@ -119,8 +133,8 @@ jobs:
               out op tick; exit 0 ;;
             report|promote|kill)
               [[ "$IN_TRACK" =~ ^[0-9]+\.[0-9]+\.x$ ]] || { echo "::error::bad track '$IN_TRACK'"; exit 1; }
+              [[ "$IN_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest"; exit 1; }
               if [ "$ACTION" = report ]; then
-                [[ "$IN_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest"; exit 1; }
                 if [ "$IN_CHECK" = none ] || [ "$IN_RESULT" = none ]; then
                   echo "::error::report needs check and result"; exit 1
                 fi
@@ -133,6 +147,14 @@ jobs:
             echo "::error::unknown action '$ACTION'"; exit 1 ;;
           schedule)
             if [ "$SCHEDULE" = "7 * * * *" ]; then
+              # A queued tick would replace a pending kill or report in the
+              # channel-manifest concurrency group, so it yields to them.
+              others="$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --limit 50 \
+                --json databaseId,status --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .status != \"completed\")] | length")"
+              if [ "$others" -gt 0 ]; then
+                echo "another release run is active; skipping this tick"
+                exit 0
+              fi
               out op tick; exit 0
             fi ;;
           *)
@@ -163,7 +185,7 @@ jobs:
 
           cur="$RUNNER_TEMP/cur/channel.json"
           have_manifest=false
-          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          if [ "$(release_exists)" = yes ]; then
             gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p channel.json -D "$RUNNER_TEMP/cur"
             have_manifest=true
           fi
@@ -171,8 +193,13 @@ jobs:
           build=true
           security=false
           if $have_manifest; then
+            # Also rebuild when build inputs changed on main after the canary
+            # was built (a merged module update whose own run failed).
+            last_change="$(git log -1 --format=%H -- Dockerfile build/)"
+            canary_commit="$(channel show -in "$cur" -track "$track" -field canary.commit)"
             if [ "$(channel show -in "$cur" -track "$track" -field canary.caddy)" = "$caddy" ] &&
-              [ "$(channel show -in "$cur" -track "$track" -field canary.go)" = "$gotc" ]; then
+              [ "$(channel show -in "$cur" -track "$track" -field canary.go)" = "$gotc" ] &&
+              [ -n "$canary_commit" ] && git merge-base --is-ancestor "$last_change" "$canary_commit" 2> /dev/null; then
               build=false
             fi
             if [ "$(channel show -in "$cur" -track "$track" -field withdrawn -version "$caddy" -go "$gotc")" = true ]; then
@@ -202,7 +229,10 @@ jobs:
           official_version=""
           official_digest=""
           if digest="$(docker buildx imagetools inspect "caddy:$caddy" --format '{{json .Manifest.Digest}}' 2>/dev/null | jq -r .)"; then
-            if ! $have_manifest || [ "$(channel show -in "$cur" -image official -track "$track" -field canary.digest)" != "$digest" ]; then
+            if ! $have_manifest || {
+              [ "$(channel show -in "$cur" -image official -track "$track" -field canary.digest)" != "$digest" ] &&
+                [ "$(channel show -in "$cur" -image official -track "$track" -field withdrawn-digest -digest "$digest")" = false ]
+            }; then
               official_version="$caddy"
               official_digest="$digest"
             fi
@@ -260,6 +290,13 @@ jobs:
       DIGEST: ${{ needs.image.outputs.digest }}
       VERSION: ${{ needs.image.outputs.version }}
     steps:
+      - name: Only a run for the current main publishes
+        run: |
+          head="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::main is at $head, this run is for $GITHUB_SHA; an older run (or a re-run of one) never publishes"
+            exit 1
+          fi
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.7
@@ -296,8 +333,9 @@ jobs:
       (needs.official.result == 'success' || needs.official.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Serialises manifest writes. A pending run can be replaced by a newer
-    # one; reporters re-dispatch when their run ends as cancelled.
+    # Serialises manifest writes. A pending run can still be replaced by a
+    # newer one; dispatchers check the manifest and re-dispatch when their
+    # run ends cancelled or failed.
     concurrency:
       group: channel-manifest
       cancel-in-progress: false
@@ -305,6 +343,13 @@ jobs:
       contents: write
       id-token: write
     steps:
+      - name: Only a run for the current main publishes
+        run: |
+          head="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::main is at $head, this run is for $GITHUB_SHA; an older run (or a re-run of one) never publishes"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -321,15 +366,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir cur
-          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          if err="$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json tagName 2>&1 > /dev/null)"; then
             gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D cur \
               -p channel.json -p channel.json.sigstore.json
             cosign verify-blob --bundle cur/channel.json.sigstore.json \
               --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" cur/channel.json
             cp cur/channel.json work.json
             echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
+          elif grep -q "release not found" <<< "$err"; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::cannot read the $RELEASE_TAG release: $err"
+            exit 1
           fi
       - name: Update
         id: update
@@ -375,9 +423,9 @@ jobs:
             apply report -image "$IN_IMAGE" -track "$IN_TRACK" -digest "$IN_DIGEST" \
               -check "$IN_CHECK" -result "$IN_RESULT" ;;
           promote)
-            apply promote -image "$IN_IMAGE" -track "$IN_TRACK" ;;
+            apply promote -image "$IN_IMAGE" -track "$IN_TRACK" -digest "$IN_DIGEST" ;;
           kill)
-            apply kill -image "$IN_IMAGE" -track "$IN_TRACK" -reason "$IN_REASON" ;;
+            apply kill -image "$IN_IMAGE" -track "$IN_TRACK" -digest "$IN_DIGEST" -reason "$IN_REASON" ;;
           tick) ;;
           *) echo "::error::unknown op $OP"; exit 1 ;;
           esac
@@ -404,6 +452,20 @@ jobs:
           cosign sign-blob --yes --bundle channel.json.sigstore.json channel.json
           cosign verify-blob --offline --bundle channel.json.sigstore.json \
             --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" channel.json
+
+          # Refuse to overwrite a manifest another run published meanwhile.
+          mkdir latest
+          if [ "$EXISTS" = true ]; then
+            gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D latest -p channel.json
+            if [ "$(jq .serial latest/channel.json)" != "$(jq .serial cur/channel.json)" ]; then
+              echo "::error::the manifest changed while this run worked; dispatch the action again"
+              exit 1
+            fi
+          elif gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::the $RELEASE_TAG release appeared while this run worked; dispatch the action again"
+            exit 1
+          fi
+
           if [ "$EXISTS" != true ]; then
             gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target main --latest \
               --title "Channel manifest" \

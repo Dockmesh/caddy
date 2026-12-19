@@ -38,6 +38,10 @@ reach `stable` once tested there, then roll out to servers in stages. The
 manifest also covers the official `caddy` image for installs that don't use
 DNS-01.
 
+The tags `:2.11.9` and `:2.11` point at the newest build of that version as
+soon as it passed the pipeline tests, before it went through canary. Pin a
+digest from the `stable` channel if you run the image yourself.
+
 ## Verifying an image
 
 Images are signed keyless with Sigstore by the release workflow of this
@@ -53,8 +57,8 @@ cosign verify ghcr.io/dockmesh/caddy@sha256:<digest> \
 The current digests are in the manifest:
 
 ```sh
-curl -fsSLO https://github.com/Dockmesh/caddy/releases/latest/download/channel.json
-curl -fsSLO https://github.com/Dockmesh/caddy/releases/latest/download/channel.json.sigstore.json
+curl -fsSLO https://github.com/Dockmesh/caddy/releases/download/channel/channel.json
+curl -fsSLO https://github.com/Dockmesh/caddy/releases/download/channel/channel.json.sigstore.json
 cosign verify-blob channel.json --bundle channel.json.sigstore.json \
   --certificate-identity https://github.com/Dockmesh/caddy/.github/workflows/release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com

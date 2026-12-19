@@ -5,8 +5,8 @@ the channel manifest, that names the image digest each track should run.
 The manifest is signed by the release workflow of this repository and only
 trusted after that signature is checked.
 
-- Manifest: `https://github.com/Dockmesh/caddy/releases/latest/download/channel.json`
-- Signature bundle: `https://github.com/Dockmesh/caddy/releases/latest/download/channel.json.sigstore.json`
+- Manifest: `https://github.com/Dockmesh/caddy/releases/download/channel/channel.json`
+- Signature bundle: `https://github.com/Dockmesh/caddy/releases/download/channel/channel.json.sigstore.json`
 
 ## Example
 
@@ -68,7 +68,7 @@ trusted after that signature is checked.
 | `rollout.started`, `rollout.halted` | When the rollout began; `halted` is set by the kill switch and stops the percentage from rising. |
 | `checks` | Canary results by check name (`pass`). |
 | `inputs` | What the image was built from: Caddy version, Go toolchain, source commit. Not present for the official image except `caddy`. |
-| `withdrawn` | Digests that must not run, with time and reason. A server on a withdrawn digest moves to the `stable` digest at once, whatever its rollout number. |
+| `withdrawn` | Digests that must not run, with time and reason (the last 100 per track). A server on a withdrawn digest moves to the `stable` digest at once, whatever its rollout number. |
 
 ## Rollout
 
@@ -84,7 +84,11 @@ down except through the kill switch.
   is listed under `withdrawn`, and the rollout is halted at 0 %.
 - A canary check that fails withdraws the canary digest. If that digest had
   already been promoted, the kill switch runs for it as well.
-- A withdrawn digest never enters a channel again.
+- A withdrawn digest never enters a channel again, and the daily build
+  doesn't rebuild the same Caddy and Go versions.
+- An image older than the current canary or stable of its track (lower
+  Caddy patch, or the same patch built with an older Go) is refused, so a
+  repeated old release run can't roll servers back.
 
 ## Canary checks
 
@@ -99,11 +103,14 @@ gh workflow run release.yml -R Dockmesh/caddy \
 
 A report for a digest that is no longer the canary changes nothing. The
 reporter reads the manifest afterwards to confirm its result was recorded,
-and reports again if its run was cancelled.
+and reports again if its run ended cancelled or failed (another run may
+have changed the manifest at the same time).
 
 Other actions of the same workflow: `promote` (move the canary to stable
-without waiting for the checks), `kill` (the kill switch, needs a `reason`),
-`build` and `tick`.
+without waiting for the checks; `digest` must be the canary), `kill` (the
+kill switch; `digest` must be the stable one, plus a `reason`), `build` and
+`tick`. Naming the digest makes a repeated request harmless once the
+channel has moved on.
 
 ## Verifying
 

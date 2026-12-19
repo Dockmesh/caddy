@@ -31,8 +31,10 @@ func TestRunWritesOnlyOnChange(t *testing.T) {
 		{"tick after a day re-signs", []string{"tick"}, t0.Add(25 * time.Hour), true, false},
 		{"report for a stale digest", []string{"report", "-track", "2.11.x", "-digest", "sha256:" + strings.Repeat("b", 64), "-check", "lab", "-result", "pass"}, t0.Add(26 * time.Hour), false, false},
 		{"report with a bad result", []string{"report", "-track", "2.11.x", "-digest", digest, "-check", "lab", "-result", "ok"}, t0.Add(26 * time.Hour), false, true},
-		{"kill without stable", []string{"kill", "-track", "2.11.x", "-reason", "x"}, t0.Add(26 * time.Hour), false, true},
-		{"manual promote", []string{"promote", "-track", "2.11.x"}, t0.Add(27 * time.Hour), true, false},
+		{"kill without stable changes nothing", []string{"kill", "-track", "2.11.x", "-reason", "x"}, t0.Add(26 * time.Hour), false, false},
+		{"promote of a digest that isn't canary", []string{"promote", "-track", "2.11.x", "-digest", "sha256:" + strings.Repeat("b", 64)}, t0.Add(27 * time.Hour), false, false},
+		{"manual promote", []string{"promote", "-track", "2.11.x", "-digest", digest}, t0.Add(27 * time.Hour), true, false},
+		{"kill of a digest that isn't stable", []string{"kill", "-track", "2.11.x", "-digest", "sha256:" + strings.Repeat("b", 64), "-reason", "x"}, t0.Add(28 * time.Hour), false, false},
 	}
 	var lastSerial int64
 	for _, s := range steps {

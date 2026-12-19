@@ -1,11 +1,15 @@
 package duckdns
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/libdns/duckdns"
+	"github.com/libdns/libdns"
 )
 
 type fields struct{ token, domain, resolver string }
@@ -51,17 +55,52 @@ func TestUnmarshalCaddyfile(t *testing.T) {
 }
 
 func TestProvisionResolvesPlaceholders(t *testing.T) {
-	t.Setenv("DUCKDNS_TEST_TOKEN", "from-env")
+	t.Setenv("DUCKDNS_TEST_TOKEN", testToken)
 	p := &Provider{&duckdns.Provider{APIToken: "{env.DUCKDNS_TEST_TOKEN}"}}
 	if err := p.Provision(caddy.Context{}); err != nil {
 		t.Fatal(err)
 	}
-	if p.Provider.APIToken != "from-env" {
-		t.Fatalf("token = %q, want from-env", p.Provider.APIToken)
+	if p.Provider.APIToken != testToken {
+		t.Fatalf("token = %q, want the one from the environment", p.Provider.APIToken)
 	}
 
-	empty := &Provider{&duckdns.Provider{APIToken: "{env.DUCKDNS_TEST_UNSET}"}}
-	if err := empty.Provision(caddy.Context{}); err == nil {
-		t.Fatal("a token that resolves to nothing was accepted")
+	for _, tok := range []string{"{env.DUCKDNS_TEST_UNSET}", "too-short-secret"} {
+		bad := &Provider{&duckdns.Provider{APIToken: tok}}
+		err := bad.Provision(caddy.Context{})
+		if err == nil {
+			t.Fatalf("token %q was accepted", tok)
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Fatalf("error shows the token: %v", err)
+		}
+	}
+}
+
+const testToken = "0b9e8d1c-1111-4222-8333-944455556666"
+
+func TestErrorsDoNotShowTheToken(t *testing.T) {
+	// libdns checks the token length before any request and puts the
+	// token into that error, which makes it a network-free probe.
+	short := "s3cr3t-token-of-the-wrong-length"
+	p := &Provider{&duckdns.Provider{APIToken: short}}
+	rec := []libdns.Record{libdns.TXT{Name: "_acme-challenge", Text: "x"}}
+	for name, call := range map[string]func() error{
+		"append": func() error { _, err := p.AppendRecords(context.Background(), "me.duckdns.org.", rec); return err },
+		"set":    func() error { _, err := p.SetRecords(context.Background(), "me.duckdns.org.", rec); return err },
+		"delete": func() error { _, err := p.DeleteRecords(context.Background(), "me.duckdns.org.", rec); return err },
+	} {
+		err := call()
+		if err == nil {
+			t.Fatalf("%s: no error for a bad token", name)
+		}
+		if strings.Contains(err.Error(), short) {
+			t.Fatalf("%s: error shows the token: %v", name, err)
+		}
+	}
+
+	q := &Provider{&duckdns.Provider{APIToken: "a+b/c"}}
+	err := q.redact(errors.New(`Get "https://www.duckdns.org/update?token=a%2Bb%2Fc": refused (a+b/c)`))
+	if strings.Contains(err.Error(), "a%2Bb%2Fc") || strings.Contains(err.Error(), "a+b/c") {
+		t.Fatalf("token left in %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,10 +24,10 @@ func stableAt(t *testing.T, security bool, skip ...string) *Manifest {
 	if err := m.Canary(ImageDockmesh, "2.11.8", dA, false, &Inputs{Caddy: "2.11.8", Go: "go1.27.4"}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Promote(ImageDockmesh, "2.11.x", t0); err != nil {
+	if err := m.Promote(ImageDockmesh, "2.11.x", dA, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Canary(ImageDockmesh, "2.11.9", dB, security, &Inputs{Caddy: "2.11.9", Go: "go1.27.5"}, t0); err != nil {
+	if err := m.Canary(ImageDockmesh, "2.11.9", dB, security, &Inputs{Caddy: "2.11.9", Go: "go1.27.5", Commit: "c0ffee"}, t0); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range RequiredChecks {
@@ -127,7 +128,7 @@ func TestFirstPromotionGoesStraightTo100(t *testing.T) {
 	if err := m.Canary(ImageOfficial, "2.11.9", dA, false, &Inputs{Caddy: "2.11.9"}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Promote(ImageOfficial, "2.11.x", t0); err != nil {
+	if err := m.Promote(ImageOfficial, "2.11.x", dA, t0); err != nil {
 		t.Fatal(err)
 	}
 	s := m.Images[ImageOfficial].Tracks["2.11.x"].Stable
@@ -197,10 +198,10 @@ func TestReport(t *testing.T) {
 			if err := m.Canary(ImageDockmesh, "2.11.8", dA, false, nil, t0); err != nil {
 				t.Fatal(err)
 			}
-			if err := m.Promote(ImageDockmesh, "2.11.x", t0); err != nil {
+			if err := m.Promote(ImageDockmesh, "2.11.x", dA, t0); err != nil {
 				t.Fatal(err)
 			}
-			if err := m.Canary(ImageDockmesh, "2.11.9", dB, false, &Inputs{Caddy: "2.11.9", Go: "go1.27.5"}, t0); err != nil {
+			if err := m.Canary(ImageDockmesh, "2.11.9", dB, false, &Inputs{Caddy: "2.11.9", Go: "go1.27.5", Commit: "c0ffee"}, t0); err != nil {
 				t.Fatal(err)
 			}
 			res, err := m.Report(ImageDockmesh, "2.11.x", tt.digest, tt.check, tt.pass, t0)
@@ -237,20 +238,23 @@ func TestFailAfterPromotionRollsStableBack(t *testing.T) {
 	if len(tr.Withdrawn) != 1 || tr.Withdrawn[0].Digest != dB {
 		t.Fatalf("withdrawn = %+v, want dB", tr.Withdrawn)
 	}
-	if !m.IsWithdrawn(ImageDockmesh, "2.11.x", Inputs{Caddy: "2.11.9", Go: "go1.27.5"}) {
+	if !m.IsWithdrawn(ImageDockmesh, "2.11.x", "2.11.9", "go1.27.5") {
 		t.Fatal("inputs of the withdrawn image are not remembered")
 	}
 	if m.Tick(t0.Add(48 * time.Hour)) {
 		t.Fatal("tick raised a halted rollout")
 	}
-	if err := m.Canary(ImageDockmesh, "2.11.9", dB, false, nil, t0); err == nil {
-		t.Fatal("a withdrawn digest went back into canary")
+	if err := m.Canary(ImageDockmesh, "2.11.9", dB, false, nil, t0); !errors.Is(err, ErrWithdrawn) {
+		t.Fatalf("withdrawn digest back into canary: err = %v, want ErrWithdrawn", err)
 	}
 }
 
 func TestKill(t *testing.T) {
 	m := stableAt(t, false)
-	if err := m.Kill(ImageDockmesh, "2.11.x", "broken TLS on upgrade", t0.Add(time.Hour)); err != nil {
+	if err := m.Kill(ImageDockmesh, "2.11.x", dA, "old request", t0); !errors.Is(err, ErrStale) {
+		t.Fatalf("kill naming a digest that isn't stable: err = %v, want ErrStale", err)
+	}
+	if err := m.Kill(ImageDockmesh, "2.11.x", dB, "broken TLS on upgrade", t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	tr := m.Images[ImageDockmesh].Tracks["2.11.x"]
@@ -260,7 +264,7 @@ func TestKill(t *testing.T) {
 	if tr.Withdrawn[0].Reason != "broken TLS on upgrade" {
 		t.Fatalf("reason = %q", tr.Withdrawn[0].Reason)
 	}
-	if err := m.Kill(ImageDockmesh, "2.11.x", "again", t0); err == nil {
+	if err := m.Kill(ImageDockmesh, "2.11.x", dA, "again", t0); err == nil {
 		t.Fatal("kill without a previous digest succeeded")
 	}
 }
@@ -312,5 +316,53 @@ func TestParseValidates(t *testing.T) {
 				t.Fatal("accepted")
 			}
 		})
+	}
+}
+
+func TestOlderImagesAreRefused(t *testing.T) {
+	tests := []struct {
+		name    string
+		version string
+		goVer   string
+		wantErr error
+	}{
+		{"lower Caddy patch", "2.11.8", "go1.27.9", ErrOlder},
+		{"same Caddy, older Go", "2.11.9", "go1.27.4", ErrOlder},
+		{"same Caddy and Go, new commit", "2.11.9", "go1.27.5", nil},
+		{"newer Go", "2.11.9", "go1.27.6", nil},
+		{"newer Caddy", "2.11.10", "go1.27.5", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := stableAt(t, false)
+			err := m.Canary(ImageDockmesh, tt.version, dC, false, &Inputs{Caddy: tt.version, Go: tt.goVer, Commit: "beef"}, t0)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestPromoteNeedsTheCurrentCanary(t *testing.T) {
+	m := stableAt(t, false, "lab", "gate")
+	if err := m.Promote(ImageDockmesh, "2.11.x", dC, t0); !errors.Is(err, ErrStale) {
+		t.Fatalf("promote of a digest that isn't canary: err = %v, want ErrStale", err)
+	}
+	if err := m.Promote(ImageDockmesh, "2.11.x", dB, t0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKillRewritesCanaryPrevious(t *testing.T) {
+	m := stableAt(t, false)
+	if err := m.Canary(ImageDockmesh, "2.11.10", dC, false, &Inputs{Caddy: "2.11.10", Go: "go1.27.5"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Kill(ImageDockmesh, "2.11.x", dB, "bad", t0); err != nil {
+		t.Fatal(err)
+	}
+	c := m.Images[ImageDockmesh].Tracks["2.11.x"].Canary
+	if c.Digest != dC || c.Previous == nil || c.Previous.Digest != dA {
+		t.Fatalf("canary = %+v, want dC with previous dA", c)
 	}
 }

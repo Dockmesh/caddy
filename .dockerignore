@@ -1,0 +1,4 @@
+*
+!build/go.mod
+!build/go.sum
+!build/main.go

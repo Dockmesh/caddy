@@ -1,0 +1,498 @@
+// Package channel maintains the signed channel manifest that Dockmesh
+// servers follow to update their proxy image. The schema is documented in
+// docs/channel-manifest.md; this package is the only writer.
+package channel
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"time"
+)
+
+const (
+	SchemaVersion = 1
+
+	// Expiry is how long a server may act on a manifest. The pipeline
+	// re-signs once a day, so a stale manifest means the pipeline stopped.
+	Expiry = 7 * 24 * time.Hour
+	// ResignAfter is when an unchanged manifest is signed again.
+	ResignAfter = 24 * time.Hour
+
+	maxWithdrawn = 20
+)
+
+// Image keys in Manifest.Images.
+const (
+	ImageDockmesh = "dockmesh"
+	ImageOfficial = "official"
+)
+
+// Repositories servers pull from, by image key.
+var Repositories = map[string]string{
+	ImageDockmesh: "ghcr.io/dockmesh/caddy",
+	ImageOfficial: "docker.io/library/caddy",
+}
+
+// RequiredChecks must all report "pass" for a canary before it is promoted
+// to stable.
+var RequiredChecks = []string{"lab", "gate"}
+
+// Rollout schedules: stable starts at Start percent and reaches 100 after
+// Duration.
+type Schedule struct {
+	Start    int
+	Duration time.Duration
+}
+
+var (
+	NormalRollout   = Schedule{Start: 10, Duration: 24 * time.Hour}
+	SecurityRollout = Schedule{Start: 25, Duration: 2 * time.Hour}
+)
+
+type Manifest struct {
+	SchemaVersion int              `json:"schema_version"`
+	Serial        int64            `json:"serial"`
+	IssuedAt      time.Time        `json:"issued_at"`
+	ExpiresAt     time.Time        `json:"expires_at"`
+	Images        map[string]Image `json:"images"`
+}
+
+type Image struct {
+	Repository string           `json:"repository"`
+	Tracks     map[string]Track `json:"tracks"`
+}
+
+type Track struct {
+	Canary *Release `json:"canary,omitempty"`
+	Stable *Release `json:"stable,omitempty"`
+	// Withdrawn digests must not run: a server on one of them moves to the
+	// stable digest at once, regardless of its rollout number.
+	Withdrawn []Withdrawn `json:"withdrawn,omitempty"`
+}
+
+type Release struct {
+	Version  string    `json:"version"`
+	Digest   string    `json:"digest"`
+	Previous *Ref      `json:"previous,omitempty"`
+	Security bool      `json:"security"`
+	Since    time.Time `json:"since"`
+	Rollout  Rollout   `json:"rollout"`
+	// Checks holds canary results by check name ("pass" or "fail").
+	Checks map[string]string `json:"checks,omitempty"`
+	Inputs *Inputs           `json:"inputs,omitempty"`
+}
+
+type Ref struct {
+	Version string `json:"version"`
+	Digest  string `json:"digest"`
+}
+
+type Rollout struct {
+	Percent int       `json:"percent"`
+	Started time.Time `json:"started"`
+	Halted  bool      `json:"halted,omitempty"`
+}
+
+// Inputs record what an image was built from, so the daily check can tell
+// whether a rebuild would change anything.
+type Inputs struct {
+	Caddy  string `json:"caddy"`
+	Go     string `json:"go,omitempty"`
+	Commit string `json:"commit,omitempty"`
+}
+
+type Withdrawn struct {
+	Version string    `json:"version"`
+	Digest  string    `json:"digest"`
+	At      time.Time `json:"at"`
+	Reason  string    `json:"reason"`
+	Inputs  *Inputs   `json:"inputs,omitempty"`
+}
+
+var (
+	digestRe  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	versionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	trackRe   = regexp.MustCompile(`^[0-9]+\.[0-9]+\.x$`)
+)
+
+// TrackOf returns the track of a Caddy version: "2.11.9" is in "2.11.x".
+func TrackOf(version string) (string, error) {
+	if !versionRe.MatchString(version) {
+		return "", fmt.Errorf("version %q is not MAJOR.MINOR.PATCH", version)
+	}
+	i := len(version) - 1
+	for version[i] != '.' {
+		i--
+	}
+	return version[:i] + ".x", nil
+}
+
+// New returns an empty manifest; Finish gives it a serial and expiry.
+func New() *Manifest {
+	return &Manifest{SchemaVersion: SchemaVersion, Images: map[string]Image{}}
+}
+
+func Parse(b []byte) (*Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (m *Manifest) Marshal() ([]byte, error) {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+func (m *Manifest) Validate() error {
+	if m.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("schema_version %d, want %d", m.SchemaVersion, SchemaVersion)
+	}
+	if m.Serial <= 0 {
+		return errors.New("serial must be positive")
+	}
+	if !m.ExpiresAt.After(m.IssuedAt) {
+		return errors.New("expires_at must be after issued_at")
+	}
+	for key, img := range m.Images {
+		repo, ok := Repositories[key]
+		if !ok {
+			return fmt.Errorf("unknown image %q", key)
+		}
+		if img.Repository != repo {
+			return fmt.Errorf("image %q: repository %q, want %q", key, img.Repository, repo)
+		}
+		for name, tr := range img.Tracks {
+			if !trackRe.MatchString(name) {
+				return fmt.Errorf("image %q: bad track %q", key, name)
+			}
+			for ch, r := range map[string]*Release{"canary": tr.Canary, "stable": tr.Stable} {
+				if r == nil {
+					continue
+				}
+				if err := r.validate(name); err != nil {
+					return fmt.Errorf("%s %s %s: %w", key, name, ch, err)
+				}
+			}
+			for _, w := range tr.Withdrawn {
+				if !digestRe.MatchString(w.Digest) {
+					return fmt.Errorf("%s %s: bad withdrawn digest %q", key, name, w.Digest)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Release) validate(track string) error {
+	if !digestRe.MatchString(r.Digest) {
+		return fmt.Errorf("bad digest %q", r.Digest)
+	}
+	t, err := TrackOf(r.Version)
+	if err != nil {
+		return err
+	}
+	if t != track {
+		return fmt.Errorf("version %s is not in track %s", r.Version, track)
+	}
+	if r.Previous != nil && !digestRe.MatchString(r.Previous.Digest) {
+		return fmt.Errorf("bad previous digest %q", r.Previous.Digest)
+	}
+	if r.Rollout.Percent < 0 || r.Rollout.Percent > 100 {
+		return fmt.Errorf("rollout percent %d out of range", r.Rollout.Percent)
+	}
+	return nil
+}
+
+// Finish stamps a new serial, issue time and expiry. The serial is the
+// issue time in UNIX seconds but always above the previous one, so it
+// keeps rising even if two runs land in the same second.
+func (m *Manifest) Finish(now time.Time) {
+	now = now.UTC().Truncate(time.Second)
+	m.Serial = max(m.Serial+1, now.Unix())
+	m.IssuedAt = now
+	m.ExpiresAt = now.Add(Expiry)
+}
+
+// ResignDue reports whether an otherwise unchanged manifest must be signed
+// again to stay well inside its expiry.
+func (m *Manifest) ResignDue(now time.Time) bool {
+	return !now.Before(m.IssuedAt.Add(ResignAfter))
+}
+
+func (m *Manifest) track(image, track string) (Track, error) {
+	if _, ok := Repositories[image]; !ok {
+		return Track{}, fmt.Errorf("unknown image %q", image)
+	}
+	if !trackRe.MatchString(track) {
+		return Track{}, fmt.Errorf("bad track %q", track)
+	}
+	img, ok := m.Images[image]
+	if !ok {
+		img = Image{Repository: Repositories[image], Tracks: map[string]Track{}}
+		m.Images[image] = img
+	}
+	return img.Tracks[track], nil
+}
+
+func (m *Manifest) setTrack(image, track string, t Track) {
+	m.Images[image].Tracks[track] = t
+}
+
+// IsWithdrawn reports whether an image with these inputs was withdrawn
+// before, so the daily check doesn't rebuild a known bad combination.
+func (m *Manifest) IsWithdrawn(image, track string, in Inputs) bool {
+	tr := m.Images[image].Tracks[track]
+	for _, w := range tr.Withdrawn {
+		if w.Inputs != nil && *w.Inputs == in {
+			return true
+		}
+	}
+	return false
+}
+
+// Canary puts a new image into the canary channel. Its previous digest is
+// the current stable one, which is where a failed canary goes back to.
+func (m *Manifest) Canary(image, version, digest string, security bool, in *Inputs, now time.Time) error {
+	track, err := TrackOf(version)
+	if err != nil {
+		return err
+	}
+	if !digestRe.MatchString(digest) {
+		return fmt.Errorf("bad digest %q", digest)
+	}
+	tr, err := m.track(image, track)
+	if err != nil {
+		return err
+	}
+	for _, w := range tr.Withdrawn {
+		if w.Digest == digest {
+			return fmt.Errorf("%s was withdrawn (%s)", digest, w.Reason)
+		}
+	}
+	if tr.Canary != nil && tr.Canary.Digest == digest {
+		return nil
+	}
+	if tr.Stable != nil && tr.Stable.Digest == digest {
+		return fmt.Errorf("%s is already stable", digest)
+	}
+	var prev *Ref
+	if tr.Stable != nil {
+		prev = &Ref{Version: tr.Stable.Version, Digest: tr.Stable.Digest}
+	}
+	tr.Canary = &Release{
+		Version:  version,
+		Digest:   digest,
+		Previous: prev,
+		Security: security,
+		Since:    now,
+		Rollout:  Rollout{Percent: 100, Started: now},
+		Inputs:   in,
+	}
+	m.setTrack(image, track, tr)
+	return nil
+}
+
+// Result is what Report did.
+type Result string
+
+const (
+	ResultRecorded  Result = "recorded"
+	ResultPromoted  Result = "promoted"
+	ResultWithdrawn Result = "withdrawn"
+	ResultStale     Result = "stale"
+)
+
+// Report records a canary check. When every required check passed, the
+// canary is promoted. A failure withdraws the digest, and if it already
+// reached stable, stable goes back to its previous digest.
+func (m *Manifest) Report(image, track, digest, check string, pass bool, now time.Time) (Result, error) {
+	if !slices.Contains(RequiredChecks, check) {
+		return "", fmt.Errorf("unknown check %q", check)
+	}
+	tr, err := m.track(image, track)
+	if err != nil {
+		return "", err
+	}
+	if !pass {
+		if (tr.Canary == nil || tr.Canary.Digest != digest) && (tr.Stable == nil || tr.Stable.Digest != digest) {
+			return ResultStale, nil
+		}
+		if err := m.withdraw(image, track, digest, "check "+check+" failed", now); err != nil {
+			return "", err
+		}
+		return ResultWithdrawn, nil
+	}
+	if tr.Canary == nil || tr.Canary.Digest != digest {
+		return ResultStale, nil
+	}
+	if tr.Canary.Checks == nil {
+		tr.Canary.Checks = map[string]string{}
+	}
+	tr.Canary.Checks[check] = "pass"
+	m.setTrack(image, track, tr)
+	for _, c := range RequiredChecks {
+		if tr.Canary.Checks[c] != "pass" {
+			return ResultRecorded, nil
+		}
+	}
+	if tr.Stable != nil && tr.Stable.Digest == digest {
+		return ResultRecorded, nil
+	}
+	if err := m.Promote(image, track, now); err != nil {
+		return "", err
+	}
+	return ResultPromoted, nil
+}
+
+// Promote makes the canary the stable release and starts its rollout.
+func (m *Manifest) Promote(image, track string, now time.Time) error {
+	tr, err := m.track(image, track)
+	if err != nil {
+		return err
+	}
+	if tr.Canary == nil {
+		return fmt.Errorf("%s %s has no canary", image, track)
+	}
+	c := tr.Canary
+	if tr.Stable != nil && tr.Stable.Digest == c.Digest {
+		return fmt.Errorf("%s is already stable", c.Digest)
+	}
+	var prev *Ref
+	if tr.Stable != nil {
+		prev = &Ref{Version: tr.Stable.Version, Digest: tr.Stable.Digest}
+	}
+	sched := NormalRollout
+	if c.Security {
+		sched = SecurityRollout
+	}
+	pct := sched.Start
+	if prev == nil {
+		// Nothing to stage against: a server without a stable digest has
+		// no image from this track yet.
+		pct = 100
+	}
+	tr.Stable = &Release{
+		Version:  c.Version,
+		Digest:   c.Digest,
+		Previous: prev,
+		Security: c.Security,
+		Since:    now,
+		Rollout:  Rollout{Percent: pct, Started: now},
+		Inputs:   c.Inputs,
+	}
+	m.setTrack(image, track, tr)
+	return nil
+}
+
+// Kill is the kill switch: stable goes back to its previous digest, the
+// current one is withdrawn and the rollout stops at 0 %.
+func (m *Manifest) Kill(image, track, reason string, now time.Time) error {
+	tr, err := m.track(image, track)
+	if err != nil {
+		return err
+	}
+	if tr.Stable == nil {
+		return fmt.Errorf("%s %s has no stable release", image, track)
+	}
+	return m.withdraw(image, track, tr.Stable.Digest, reason, now)
+}
+
+func (m *Manifest) withdraw(image, track, digest, reason string, now time.Time) error {
+	tr, err := m.track(image, track)
+	if err != nil {
+		return err
+	}
+	w := Withdrawn{Digest: digest, At: now, Reason: reason}
+
+	if s := tr.Stable; s != nil && s.Digest == digest {
+		if s.Previous == nil {
+			return fmt.Errorf("%s %s: stable has no previous digest to go back to", image, track)
+		}
+		w.Version, w.Inputs = s.Version, s.Inputs
+		tr.Stable = &Release{
+			Version:  s.Previous.Version,
+			Digest:   s.Previous.Digest,
+			Security: s.Security,
+			Since:    now,
+			Rollout:  Rollout{Percent: 0, Started: now, Halted: true},
+		}
+	}
+	if c := tr.Canary; c != nil && c.Digest == digest {
+		w.Version, w.Inputs = c.Version, c.Inputs
+		tr.Canary = nil
+		if tr.Stable != nil {
+			tr.Canary = &Release{
+				Version: tr.Stable.Version,
+				Digest:  tr.Stable.Digest,
+				Since:   now,
+				Rollout: Rollout{Percent: 100, Started: now},
+			}
+		}
+	}
+	if w.Version == "" {
+		return fmt.Errorf("%s is neither canary nor stable in %s %s", digest, image, track)
+	}
+	tr.Withdrawn = append(tr.Withdrawn, w)
+	if n := len(tr.Withdrawn); n > maxWithdrawn {
+		tr.Withdrawn = tr.Withdrawn[n-maxWithdrawn:]
+	}
+	m.setTrack(image, track, tr)
+	return nil
+}
+
+// Tick raises stable rollout percentages by elapsed time and reports
+// whether anything changed.
+func (m *Manifest) Tick(now time.Time) bool {
+	changed := false
+	for _, key := range sortedKeys(m.Images) {
+		img := m.Images[key]
+		for _, name := range sortedKeys(img.Tracks) {
+			tr := img.Tracks[name]
+			s := tr.Stable
+			if s == nil || s.Rollout.Halted || s.Rollout.Percent >= 100 {
+				continue
+			}
+			sched := NormalRollout
+			if s.Security {
+				sched = SecurityRollout
+			}
+			if p := sched.Percent(now.Sub(s.Rollout.Started)); p > s.Rollout.Percent {
+				s.Rollout.Percent = p
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// Percent is the rollout percentage after elapsed time.
+func (s Schedule) Percent(elapsed time.Duration) int {
+	if elapsed <= 0 {
+		return s.Start
+	}
+	if elapsed >= s.Duration {
+		return 100
+	}
+	return s.Start + int(int64(100-s.Start)*int64(elapsed)/int64(s.Duration))
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

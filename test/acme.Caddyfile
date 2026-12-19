@@ -1,0 +1,23 @@
+{
+	email pipeline-test@example.com
+}
+
+http01.example.com {
+	tls {
+		issuer acme {
+			dir https://pebble:14000/dir
+			disable_tlsalpn_challenge
+		}
+	}
+	respond "http-01 ok"
+}
+
+tlsalpn01.example.com {
+	tls {
+		issuer acme {
+			dir https://pebble:14000/dir
+			disable_http_challenge
+		}
+	}
+	respond "tls-alpn-01 ok"
+}

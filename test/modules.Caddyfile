@@ -1,0 +1,48 @@
+# Every DNS module with placeholder credentials: provisioning must succeed
+# offline, so a module that fails to load or parse breaks the build.
+cloudflare.example.com {
+	tls {
+		dns cloudflare placeholder-token-0000000000000000000000000
+	}
+}
+
+googleclouddns.example.com {
+	tls {
+		dns googleclouddns {
+			gcp_project placeholder-project
+		}
+	}
+}
+
+route53.example.com {
+	tls {
+		dns route53 {
+			region us-east-1
+			access_key_id placeholder
+			secret_access_key placeholder
+		}
+	}
+}
+
+hetzner.example.com {
+	tls {
+		dns hetzner placeholder-token
+	}
+}
+
+ovh.example.com {
+	tls {
+		dns ovh {
+			endpoint ovh-eu
+			application_key placeholder
+			application_secret placeholder
+			consumer_key placeholder
+		}
+	}
+}
+
+duckdns.example.com {
+	tls {
+		dns duckdns 00000000-0000-4000-8000-000000000000
+	}
+}

@@ -99,7 +99,9 @@ workflow's state under Actions.
 with `channel=test`: images go to `ghcr.io/dockmesh/caddy-test`, the
 manifest and status to the `channel-test` release. Its signatures carry the
 branch's identity, which servers refuse, and the live channel only runs
-from `main`. `caddy_version` builds an older patch to start from:
+from `main`. `caddy_version` builds an older patch to start from. The test
+manifest only verifies for the branch that created it; a test from another
+branch needs the `channel-test` release deleted first.
 
 ```sh
 gh workflow run release.yml -R Dockmesh/caddy --ref <branch> -f channel=test -f action=build -f caddy_version=2.11.8

@@ -129,7 +129,8 @@ jobs:
             if [ "$TEST" != true ] || [ "$ACTION" != build ]; then
               echo "::error::caddy_version is for builds on the test channel only"; exit 1
             fi
-            [[ "$IN_CADDY" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad caddy_version '$IN_CADDY'"; exit 1; }
+            [[ "$IN_CADDY" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "${IN_CADDY%.*}" = "${pinned%.*}" ] ||
+              { echo "::error::caddy_version '$IN_CADDY' is not a patch of ${pinned%.*}"; exit 1; }
           fi
           # yes / no; any error other than "not found" stops the run.
           release_exists() {
@@ -175,7 +176,7 @@ jobs:
             if [ "$SCHEDULE" = "7 * * * *" ]; then
               # A queued tick would replace a pending kill or report in the
               # channel-manifest concurrency group, so it yields to them.
-              others="$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --limit 50 \
+              others="$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --branch "$GITHUB_REF_NAME" --limit 50 \
                 --json databaseId,status --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .status != \"completed\")] | length")"
               if [ "$others" -gt 0 ]; then
                 echo "another release run is active; skipping this tick"
@@ -194,7 +195,9 @@ jobs:
           if [ "$TEST" = true ]; then test_flag=(-test); fi
           channel() { "$RUNNER_TEMP/channel" "$@" "${test_flag[@]}"; }
 
+          # Never moves to another minor: that is a track change in Dockmesh.
           minor="${pinned%.*}"
+          track="$minor.x"
           caddy="$(curl -fsS https://proxy.golang.org/github.com/caddyserver/caddy/v2/@v/list |
             grep -E "^v${minor//./\\.}\.[0-9]+$" | sed 's/^v//' | sort -V | tail -n 1 || true)"
           if [ -z "$caddy" ] || [ "$(printf '%s\n%s\n' "$pinned" "$caddy" | sort -V | tail -n 1)" != "$caddy" ]; then
@@ -203,8 +206,6 @@ jobs:
           if [ -n "$IN_CADDY" ]; then
             caddy="$IN_CADDY"
           fi
-          # Never moves to another minor: that is a track change in Dockmesh.
-          track="${caddy%.*}.x"
 
           builder_go="$(sed -n 's/.* golang:\([0-9.]*\)-alpine.*/\1/p' Dockerfile | head -n 1)"
           gotc="go$builder_go"
@@ -258,11 +259,11 @@ jobs:
               GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
               "$RUNNER_TEMP/bin/govulncheck" -mode=binary -format json "$RUNNER_TEMP/caddy-bin" > "$RUNNER_TEMP/vulns.json" ||
                 { echo "::error::govulncheck failed"; exit 1; }
-              # Only a vulnerability with a fixed release can be acted on.
-              fixable="$(jq -r 'select(.finding and (.finding.fixed_version // "") != "") |
+              # Only vulnerable code in the binary with a fixed release can be acted on.
+              fixable="$(jq -r 'select(.finding and .finding.trace[0].function != null and (.finding.fixed_version // "") != "") |
                 "\(.finding.osv) \(.finding.trace[0].module)@\(.finding.trace[0].version), fixed in \(.finding.fixed_version)"' \
                 "$RUNNER_TEMP/vulns.json" | sort -u)"
-              unfixed="$(jq -r 'select(.finding and (.finding.fixed_version // "") == "") | .finding.osv' \
+              unfixed="$(jq -r 'select(.finding and .finding.trace[0].function != null and (.finding.fixed_version // "") == "") | .finding.osv' \
                 "$RUNNER_TEMP/vulns.json" | sort -u | paste -sd ' ')"
               if [ -n "$unfixed" ]; then
                 echo "::warning::known vulnerabilities without a fixed version: $unfixed"

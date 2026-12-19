@@ -50,6 +50,13 @@ var Repositories = map[string]string{
 	ImageOfficial: "docker.io/library/caddy",
 }
 
+// TestRepositories replace Repositories for the test channel, which no
+// server follows.
+var TestRepositories = map[string]string{
+	ImageDockmesh: "ghcr.io/dockmesh/caddy-test",
+	ImageOfficial: "docker.io/library/caddy",
+}
+
 // RequiredChecks must all report "pass" for a canary before it is promoted
 // to stable.
 var RequiredChecks = []string{"lab", "gate"}
@@ -573,11 +580,4 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-// TestRepositories replace Repositories for the test channel, which no
-// server follows.
-var TestRepositories = map[string]string{
-	ImageDockmesh: "ghcr.io/dockmesh/caddy-test",
-	ImageOfficial: "docker.io/library/caddy",
 }

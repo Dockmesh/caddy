@@ -122,23 +122,15 @@ func TestRunStatus(t *testing.T) {
 		t.Errorf("manifest %+v channels %+v", s.Manifest, s.Channels)
 	}
 
-	missing := filepath.Join(dir, "none.txt")
-	for _, bad := range [][]string{
-		{"-result", "ok"},
-		{"-track", "2.11"},
-		{"-upstream", missing},
-	} {
-		a := append(append([]string{}, args...), bad...)
-		err := run(a, t0)
-		if bad[0] == "-upstream" {
-			if err != nil {
-				t.Errorf("a missing upstream list must leave upstream unknown, got %v", err)
-			}
-			continue
-		}
-		if err == nil {
+	for _, bad := range [][]string{{"-result", "ok"}, {"-track", "2.11"}} {
+		if err := run(append(append([]string{}, args...), bad...), t0); err == nil {
 			t.Errorf("status with %v succeeded", bad)
 		}
+	}
+
+	missing := append(append([]string{}, args...), "-upstream", filepath.Join(dir, "none.txt"))
+	if err := run(missing, t0); err != nil {
+		t.Errorf("a missing upstream list must leave upstream unknown, got %v", err)
 	}
 }
 

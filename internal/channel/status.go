@@ -117,7 +117,6 @@ func NewStatus(m *Manifest, this Run, recent []Run, up Upstream, now time.Time) 
 			continue
 		}
 		if s.LastFailure == nil || r.At.After(s.LastFailure.At) {
-			r := r
 			s.LastFailure = &r
 		}
 	}

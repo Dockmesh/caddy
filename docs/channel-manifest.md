@@ -108,8 +108,9 @@ have changed the manifest at the same time).
 
 Other actions of the same workflow: `promote` (move the canary to stable
 without waiting for the checks; `digest` must be the canary), `kill` (the
-kill switch; `digest` must be the stable one, plus a `reason`), `build` and
-`tick`. Naming the digest makes a repeated request harmless once the
+kill switch; `digest` must be the stable one, plus a `reason`), `build`,
+`daily` (what the daily schedule runs: build only when a newer Caddy or Go
+patch exists) and `tick`. Naming the digest makes a repeated request harmless once the
 channel has moved on.
 
 ## Verifying

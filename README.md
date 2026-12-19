@@ -42,6 +42,68 @@ The tags `:2.11.9` and `:2.11` point at the newest build of that version as
 soon as it passed the pipeline tests, before it went through canary. Pin a
 digest from the `stable` channel if you run the image yourself.
 
+Each run of the release workflow checks Caddy's releases. A new patch in
+the track is built and published by itself; a new minor (2.12 while the
+track is 2.11.x) is only reported in `status.json`, because Dockmesh pins
+the track and moving to it needs a Dockmesh release. Dependabot doesn't
+propose Caddy minor updates for the same reason.
+
+## Pipeline status
+
+The release workflow publishes `status.json` next to the manifest after
+every run that did something:
+
+```sh
+curl -fsSL https://github.com/Dockmesh/caddy/releases/download/channel/status.json
+```
+
+```json
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-20T04:44:10Z",
+  "last_run": { "id": 50519063378, "url": "https://github.com/…/runs/50519063378",
+                "trigger": "daily", "result": "success", "at": "2026-12-20T04:44:10Z" },
+  "last_failure": null,
+  "manifest": { "serial": 1797746650, "issued_at": "…", "expires_at": "2026-12-27T04:44:10Z" },
+  "channels": { "dockmesh": { "2.11.x": { "canary": { "version": "2.11.9", "digest": "sha256:…" },
+                                          "stable": null } } },
+  "upstream": { "track": "2.11.x", "newest_patch": "2.11.9", "newest": "2.11.9",
+                "new_minor": "", "checked_at": "…" }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `last_run` | This run: `trigger` is `hourly`, `daily`, `push` or `dispatch:<action>`; `result` is `success` or `failure`. |
+| `last_failure` | The newest failed run among the last 50 (this one included), or `null`. |
+| `manifest` | Serial and expiry of the published manifest; `null` before the first one. |
+| `channels` | Version and digest on `canary` and `stable` per image and track. |
+| `upstream` | Newest Caddy patch in the track, newest Caddy release, and `new_minor` (`2.12`) when a release past the track exists, else `""`. |
+
+The file is not signed and servers never read it. Monitoring should warn
+when `manifest.expires_at` is less than 3 days away, when `last_run.result`
+is `failure` or `last_failure` is recent, when `updated_at` is older than a
+day (the scheduled runs stopped), and when `new_minor` is set.
+
+GitHub disables scheduled workflows of a public repository after 60 days
+without repository activity. The daily run calls the API that enables
+`release.yml` again; whether that call also counts as activity is not
+documented by GitHub, so an old `updated_at` is the signal to check the
+workflow's state under Actions.
+
+## Test channel
+
+`release.yml` can run the whole pipeline from a branch other than `main`
+with `channel=test`: images go to `ghcr.io/dockmesh/caddy-test`, the
+manifest and status to the `channel-test` release. Its signatures carry the
+branch's identity, which servers refuse, and the live channel only runs
+from `main`. `caddy_version` builds an older patch to start from:
+
+```sh
+gh workflow run release.yml -R Dockmesh/caddy --ref <branch> -f channel=test -f action=build -f caddy_version=2.11.8
+gh workflow run release.yml -R Dockmesh/caddy --ref <branch> -f channel=test -f action=daily
+```
+
 ## Verifying an image
 
 Images are signed keyless with Sigstore by the release workflow of this

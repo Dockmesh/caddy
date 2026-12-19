@@ -2,17 +2,20 @@
 //
 //	channel <op> -in channel.json -out next.json [flags]
 //
-// Ops: canary, report, promote, kill, tick, validate, show. Every op that
-// writes prints "changed=true|false" (GitHub Actions output syntax); -out
-// is only written when changed is true.
+// Ops: canary, report, promote, kill, tick, validate, show, status. Every
+// op that writes the manifest prints "changed=true|false" (GitHub Actions
+// output syntax); -out is only written when changed is true. status writes
+// status.json to -out every time.
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/dockmesh/caddy/internal/channel"
@@ -27,7 +30,7 @@ func main() {
 
 func run(args []string, now time.Time) error {
 	if len(args) == 0 {
-		return errors.New("usage: channel <canary|report|promote|kill|tick|validate|show> [flags]")
+		return errors.New("usage: channel <canary|report|promote|kill|tick|validate|show|status> [flags]")
 	}
 	op := args[0]
 	fl := flag.NewFlagSet(op, flag.ContinueOnError)
@@ -44,6 +47,12 @@ func run(args []string, now time.Time) error {
 	result := fl.String("result", "", "pass or fail")
 	reason := fl.String("reason", "", "why the kill switch was used")
 	field := fl.String("field", "", "show: canary.digest, canary.version, canary.go, canary.caddy, canary.commit, stable.digest, withdrawn (uses -version and -go; prints none or the commit of the withdrawn build), withdrawn-digest (uses -digest)")
+	test := fl.Bool("test", false, "test channel: the dockmesh image lives in "+channel.TestRepositories[channel.ImageDockmesh])
+	runs := fl.String("runs", "", "status: recent runs as printed by gh run list --json databaseId,url,conclusion,createdAt")
+	upstream := fl.String("upstream", "", "status: Caddy module version list from the Go proxy (missing: unknown)")
+	runID := fl.Int64("run-id", 0, "status: this run's ID")
+	runURL := fl.String("run-url", "", "status: this run's URL")
+	trigger := fl.String("trigger", "", "status: what started this run (hourly, daily, push, dispatch:<action>)")
 	nowFlag := fl.String("now", "", "override the current time (RFC 3339, tests only)")
 	if err := fl.Parse(args[1:]); err != nil {
 		return err
@@ -56,9 +65,17 @@ func run(args []string, now time.Time) error {
 		now = t
 	}
 	now = now.UTC().Truncate(time.Second)
+	if *test {
+		live := channel.Repositories
+		channel.Repositories = channel.TestRepositories
+		defer func() { channel.Repositories = live }()
+	}
 
 	if *in == "" {
 		return errors.New("-in is required")
+	}
+	if op == "status" {
+		return writeStatus(*in, *out, *runs, *upstream, *track, *result, *trigger, *runURL, *runID, now)
 	}
 	m, err := load(*in, op == "canary")
 	if err != nil {
@@ -207,4 +224,73 @@ func show(m *channel.Manifest, image, track, field, caddy, goVersion, digest str
 	}
 	fmt.Println(v)
 	return nil
+}
+
+// ghRun is one entry of gh run list --json databaseId,url,conclusion,createdAt.
+type ghRun struct {
+	ID         int64     `json:"databaseId"`
+	URL        string    `json:"url"`
+	Conclusion string    `json:"conclusion"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+func writeStatus(in, out, runsPath, upstreamPath, track, result, trigger, runURL string, runID int64, now time.Time) error {
+	if out == "" {
+		return errors.New("-out is required")
+	}
+	if result != channel.RunSuccess && result != channel.RunFailure {
+		return fmt.Errorf("-result must be %s or %s, got %q", channel.RunSuccess, channel.RunFailure, result)
+	}
+	if !channel.ValidTrack(track) {
+		return fmt.Errorf("bad -track %q", track)
+	}
+	m, err := load(in, true)
+	if err != nil {
+		return err
+	}
+	if m.Serial == 0 {
+		m = nil
+	}
+
+	var recent []channel.Run
+	if runsPath != "" {
+		b, err := os.ReadFile(runsPath)
+		if err != nil {
+			return err
+		}
+		var list []ghRun
+		if err := json.Unmarshal(b, &list); err != nil {
+			return fmt.Errorf("%s: %w", runsPath, err)
+		}
+		for _, r := range list {
+			if r.ID == runID || r.Conclusion == "" {
+				continue
+			}
+			res := channel.RunSuccess
+			if channel.FailedConclusion(r.Conclusion) {
+				res = channel.RunFailure
+			}
+			recent = append(recent, channel.Run{ID: r.ID, URL: r.URL, Result: res, At: r.CreatedAt.UTC()})
+		}
+	}
+
+	up := channel.Upstream{Track: track}
+	if upstreamPath != "" {
+		b, err := os.ReadFile(upstreamPath)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if len(b) > 0 {
+			up.NewestPatch, up.Newest = channel.NewestVersions(strings.Split(string(b), "\n"), track)
+			up.NewMinor = channel.NewMinor(track, up.Newest)
+			up.CheckedAt = now
+		}
+	}
+
+	this := channel.Run{ID: runID, URL: runURL, Trigger: trigger, Result: result, At: now}
+	b, err := json.MarshalIndent(channel.NewStatus(m, this, recent, up, now), "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(out, append(b, '\n'), 0o644)
 }

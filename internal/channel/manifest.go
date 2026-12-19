@@ -140,6 +140,9 @@ func TrackOf(version string) (string, error) {
 	return version[:strings.LastIndexByte(version, '.')] + ".x", nil
 }
 
+// ValidTrack reports whether track has the form MAJOR.MINOR.x.
+func ValidTrack(track string) bool { return trackRe.MatchString(track) }
+
 // New returns an empty manifest; Finish gives it a serial and expiry.
 func New() *Manifest {
 	return &Manifest{SchemaVersion: SchemaVersion, Images: map[string]Image{}}
@@ -570,4 +573,11 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// TestRepositories replace Repositories for the test channel, which no
+// server follows.
+var TestRepositories = map[string]string{
+	ImageDockmesh: "ghcr.io/dockmesh/caddy-test",
+	ImageOfficial: "docker.io/library/caddy",
 }

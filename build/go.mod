@@ -6,11 +6,11 @@ require (
 	github.com/caddy-dns/cloudflare v0.2.4
 	github.com/caddy-dns/googleclouddns v1.1.0
 	github.com/caddy-dns/hetzner/v2 v2.0.1
-	github.com/caddy-dns/ovh v1.1.1
 	github.com/caddy-dns/route53 v1.6.3
 	github.com/caddyserver/caddy/v2 v2.11.9
 	github.com/libdns/duckdns v0.3.0
 	github.com/libdns/libdns v1.1.1
+	github.com/ovh/go-ovh v1.10.0
 )
 
 require (
@@ -97,7 +97,6 @@ require (
 	github.com/libdns/cloudflare v0.2.2 // indirect
 	github.com/libdns/googleclouddns v1.2.0 // indirect
 	github.com/libdns/hetzner/v2 v2.0.1 // indirect
-	github.com/libdns/ovh v1.1.1 // indirect
 	github.com/libdns/route53 v1.6.3 // indirect
 	github.com/manifoldco/promptui v0.9.0 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
@@ -110,7 +109,6 @@ require (
 	github.com/mitchellh/reflectwalk v1.0.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nlnwa/whatwg-url v0.6.2 // indirect
-	github.com/ovh/go-ovh v1.10.0 // indirect
 	github.com/pbnjay/memory v0.0.0-20210728143218-7b4eea64cf58 // indirect
 	github.com/pires/go-proxyproto v0.15.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect

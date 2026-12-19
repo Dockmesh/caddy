@@ -3,6 +3,7 @@ package duckdns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -102,5 +103,8 @@ func TestErrorsDoNotShowTheToken(t *testing.T) {
 	err := q.redact(errors.New(`Get "https://www.duckdns.org/update?token=a%2Bb%2Fc": refused (a+b/c)`))
 	if strings.Contains(err.Error(), "a%2Bb%2Fc") || strings.Contains(err.Error(), "a+b/c") {
 		t.Fatalf("token left in %v", err)
+	}
+	if err := q.redact(fmt.Errorf("a+b/c: %w", context.Canceled)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("redacted error lost its cause: %v", err)
 	}
 }

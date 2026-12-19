@@ -43,7 +43,7 @@ func run(args []string, now time.Time) error {
 	check := fl.String("check", "", "canary check name (lab or gate)")
 	result := fl.String("result", "", "pass or fail")
 	reason := fl.String("reason", "", "why the kill switch was used")
-	field := fl.String("field", "", "show: canary.digest, canary.version, canary.go, canary.caddy, canary.commit, stable.digest, withdrawn (uses -version and -go), withdrawn-digest (uses -digest)")
+	field := fl.String("field", "", "show: canary.digest, canary.version, canary.go, canary.caddy, canary.commit, stable.digest, withdrawn (uses -version and -go; prints none or the commit of the withdrawn build), withdrawn-digest (uses -digest)")
 	nowFlag := fl.String("now", "", "override the current time (RFC 3339, tests only)")
 	if err := fl.Parse(args[1:]); err != nil {
 		return err
@@ -195,7 +195,11 @@ func show(m *channel.Manifest, image, track, field, caddy, goVersion, digest str
 			v = tr.Stable.Digest
 		}
 	case "withdrawn":
-		v = fmt.Sprint(m.IsWithdrawn(image, track, caddy, goVersion))
+		// "none" when not withdrawn, else the commit of the withdrawn build.
+		v = "none"
+		if commit, ok := m.WithdrawnBuild(image, track, caddy, goVersion); ok {
+			v = commit
+		}
 	case "withdrawn-digest":
 		v = fmt.Sprint(m.DigestWithdrawn(image, track, digest))
 	default:

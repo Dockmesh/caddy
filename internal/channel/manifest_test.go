@@ -238,8 +238,11 @@ func TestFailAfterPromotionRollsStableBack(t *testing.T) {
 	if len(tr.Withdrawn) != 1 || tr.Withdrawn[0].Digest != dB {
 		t.Fatalf("withdrawn = %+v, want dB", tr.Withdrawn)
 	}
-	if !m.IsWithdrawn(ImageDockmesh, "2.11.x", "2.11.9", "go1.27.5") {
-		t.Fatal("inputs of the withdrawn image are not remembered")
+	if commit, ok := m.WithdrawnBuild(ImageDockmesh, "2.11.x", "2.11.9", "go1.27.5"); !ok || commit != "c0ffee" {
+		t.Fatalf("withdrawn build = %q, %t; want c0ffee, true", commit, ok)
+	}
+	if _, ok := m.WithdrawnBuild(ImageDockmesh, "2.11.x", "2.11.9", "go1.27.6"); ok {
+		t.Fatal("a different Go version counts as withdrawn")
 	}
 	if m.Tick(t0.Add(48 * time.Hour)) {
 		t.Fatal("tick raised a halted rollout")

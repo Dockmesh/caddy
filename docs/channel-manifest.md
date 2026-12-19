@@ -127,3 +127,8 @@ cosign verify-blob channel.json \
 
 Then check `schema_version`, that `expires_at` is in the future and that
 `serial` is not lower than the last one you accepted.
+
+The manifest and its bundle are replaced one after the other, so a fetch
+in that moment can get a 404 or a pair that doesn't verify. Treat both as
+"try again later", keep the last verified manifest and never act on an
+unverified one.

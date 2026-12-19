@@ -81,8 +81,18 @@ func (p *Provider) redact(err error) error {
 	if clean == msg {
 		return err
 	}
-	return errors.New(clean)
+	return redactedError{msg: clean, err: err}
 }
+
+// redactedError keeps the original chain for errors.Is (context.Canceled)
+// while its text hides the token.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.err }
 
 // UnmarshalCaddyfile sets up the provider from Caddyfile tokens:
 //

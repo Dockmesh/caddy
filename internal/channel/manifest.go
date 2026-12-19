@@ -259,18 +259,17 @@ func (m *Manifest) setTrack(image, track string, t Track) {
 	m.Images[image].Tracks[track] = t
 }
 
-// IsWithdrawn reports whether an image built from this Caddy and Go
-// version was withdrawn before, so the daily check doesn't rebuild a known
-// bad combination. The commit is ignored: the daily build of the same
-// versions runs from whatever main is at.
-func (m *Manifest) IsWithdrawn(image, track, caddy, goVersion string) bool {
+// WithdrawnBuild reports whether an image built from this Caddy and Go
+// version was withdrawn, and the commit of the newest such build, so the
+// pipeline rebuilds the combination only after the build inputs changed.
+func (m *Manifest) WithdrawnBuild(image, track, caddy, goVersion string) (commit string, ok bool) {
 	tr := m.Images[image].Tracks[track]
 	for _, w := range tr.Withdrawn {
 		if w.Inputs != nil && w.Inputs.Caddy == caddy && w.Inputs.Go == goVersion {
-			return true
+			commit, ok = w.Inputs.Commit, true
 		}
 	}
-	return false
+	return commit, ok
 }
 
 // DigestWithdrawn reports whether digest is on the withdrawn list.

@@ -120,15 +120,15 @@ jobs:
             fi
           }
 
+          # forced: build even when the canary already has these versions.
+          forced=false
           case "$EVENT" in
           push)
-            out op canary; out build true; out security false
-            exit 0 ;;
+            forced=true ;;
           workflow_dispatch)
             case "$ACTION" in
             build)
-              out op canary; out build true; out security "$IN_SECURITY"
-              exit 0 ;;
+              forced=true ;;
             tick)
               out op tick; exit 0 ;;
             report|promote|kill)
@@ -143,8 +143,9 @@ jobs:
                 echo "::error::kill needs a reason"; exit 1
               fi
               out op "$ACTION"; exit 0 ;;
-            esac
-            echo "::error::unknown action '$ACTION'"; exit 1 ;;
+            *)
+              echo "::error::unknown action '$ACTION'"; exit 1 ;;
+            esac ;;
           schedule)
             if [ "$SCHEDULE" = "7 * * * *" ]; then
               # A queued tick would replace a pending kill or report in the
@@ -161,8 +162,8 @@ jobs:
             echo "::error::unexpected event $EVENT"; exit 1 ;;
           esac
 
-          # Daily check: compare what a build would use now with what the
-          # current canary was built from.
+          # Builds and the daily check: compare what a build would use now
+          # with what the current canary was built from.
           go build -o "$RUNNER_TEMP/channel" ./cmd/channel
           channel() { "$RUNNER_TEMP/channel" "$@"; }
 
@@ -185,25 +186,37 @@ jobs:
 
           cur="$RUNNER_TEMP/cur/channel.json"
           have_manifest=false
-          if [ "$(release_exists)" = yes ]; then
+          exists="$(release_exists)" || exit 1
+          if [ "$exists" = yes ]; then
             gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p channel.json -D "$RUNNER_TEMP/cur"
             have_manifest=true
           fi
 
           build=true
           security=false
+          if [ "$EVENT" = workflow_dispatch ] && [ "$IN_SECURITY" = true ]; then
+            security=true
+          fi
           if $have_manifest; then
             # Also rebuild when build inputs changed on main after the canary
             # was built (a merged module update whose own run failed).
             last_change="$(git log -1 --format=%H -- Dockerfile build/)"
             canary_commit="$(channel show -in "$cur" -track "$track" -field canary.commit)"
-            if [ "$(channel show -in "$cur" -track "$track" -field canary.caddy)" = "$caddy" ] &&
+            if [ "$forced" = false ] &&
+              [ "$(channel show -in "$cur" -track "$track" -field canary.caddy)" = "$caddy" ] &&
               [ "$(channel show -in "$cur" -track "$track" -field canary.go)" = "$gotc" ] &&
               [ -n "$canary_commit" ] && git merge-base --is-ancestor "$last_change" "$canary_commit" 2> /dev/null; then
               build=false
             fi
-            if [ "$(channel show -in "$cur" -track "$track" -field withdrawn -version "$caddy" -go "$gotc")" = true ]; then
-              echo "::warning::Caddy $caddy with $gotc was withdrawn before; not building it again"
+            # A withdrawn Caddy/Go combination is built again only once the
+            # build inputs changed after the withdrawn build.
+            withdrawn="$(channel show -in "$cur" -track "$track" -field withdrawn -version "$caddy" -go "$gotc")"
+            if [ "$withdrawn" != none ] && { [ -z "$withdrawn" ] || git merge-base --is-ancestor "$last_change" "$withdrawn" 2> /dev/null; }; then
+              if [ "$forced" = true ]; then
+                echo "::error::Caddy $caddy with $gotc was withdrawn and nothing in Dockerfile or build/ changed since; not building it again"
+                exit 1
+              fi
+              echo "::warning::Caddy $caddy with $gotc was withdrawn; not building it again"
               build=false
             fi
 

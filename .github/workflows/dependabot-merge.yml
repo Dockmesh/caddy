@@ -91,6 +91,45 @@ jobs:
             echo "::notice::#$pr not merged: $why"; exit 0
           fi
 
+          # Version bumps only: no new module, and no change of the go,
+          # toolchain or replace lines.
+          base="$(gh pr view "$pr" -R "$REPO" --json baseRefOid --jq .baseRefOid)"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/build/go.mod?ref=$base" > "$RUNNER_TEMP/old.mod"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/build/go.mod?ref=$SHA" > "$RUNNER_TEMP/new.mod"
+          if ! why="$(python3 -I - "$RUNNER_TEMP/old.mod" "$RUNNER_TEMP/new.mod" <<'EOF'
+          import re, sys
+          def parse(path):
+              mods, other, block = set(), [], ""
+              for line in open(path):
+                  line = line.split("//", 1)[0].strip()
+                  if not line:
+                      continue
+                  if line == ")":
+                      block = ""
+                      continue
+                  m = re.match(r"^(require|replace|exclude|retract)\s*\($", line)
+                  if m:
+                      block = m.group(1)
+                      continue
+                  kind, rest = (block, line) if block else (line.split()[0], line.split(None, 1)[1] if " " in line else "")
+                  if kind == "require":
+                      mods.add(rest.split()[0])
+                  else:
+                      other.append(f"{kind} {rest}")
+              return mods, sorted(other)
+          old_mods, old_other = parse(sys.argv[1])
+          new_mods, new_other = parse(sys.argv[2])
+          if new_mods - old_mods:
+              print(f"new modules {sorted(new_mods - old_mods)[:5]}")
+              sys.exit(1)
+          if old_other != new_other:
+              print(f"changes other than require versions: {sorted(set(old_other) ^ set(new_other))[:5]}")
+              sys.exit(1)
+          EOF
+          )"; then
+            echo "::notice::#$pr not merged: $why"; exit 0
+          fi
+
           gh pr merge "$pr" -R "$REPO" --auto --squash --match-head-commit "$SHA"
 
           # A merge by this workflow's token starts no push workflow, so the

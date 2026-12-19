@@ -52,9 +52,11 @@ propose Caddy minor updates for the same reason.
 
 Dependabot's patch and minor updates of the Go modules in `build/` merge by
 themselves once every pipeline test passed on the PR's head commit
-(`dependabot-merge.yml`), and the merge starts a canary build. Major module
-updates and updates of the Dockerfile, the Actions and the test setup stay
-manual merges.
+(`dependabot-merge.yml`), and the merge starts a canary build. Dependabot
+proposes a release only after it is 3 (patch) or 7 (minor) days old. Major
+updates, updates that add a module or change the `go`, `toolchain` or
+`replace` lines, and updates of the Dockerfile, the Actions and the test
+setup stay manual merges.
 
 ## Pipeline status
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,5 +72,80 @@ func TestRunRefusesMissingManifestExceptForCanary(t *testing.T) {
 		if err := run([]string{op, "-in", missing}, t0); err == nil {
 			t.Errorf("%s on a missing manifest succeeded", op)
 		}
+	}
+}
+
+func TestRunStatus(t *testing.T) {
+	dir := t.TempDir()
+	cur := filepath.Join(dir, "channel.json")
+	out := filepath.Join(dir, "status.json")
+	runs := filepath.Join(dir, "runs.json")
+	upstream := filepath.Join(dir, "versions.txt")
+	digest := "sha256:" + strings.Repeat("a", 64)
+	if err := run([]string{"canary", "-test", "-in", cur, "-out", cur, "-version", "2.11.8", "-digest", digest, "-go", "go1.27.5"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runs, []byte(`[
+		{"databaseId": 7, "url": "u7", "conclusion": "", "createdAt": "2026-12-19T02:00:00Z"},
+		{"databaseId": 6, "url": "u6", "conclusion": "cancelled", "createdAt": "2026-12-19T01:00:00Z"},
+		{"databaseId": 5, "url": "u5", "conclusion": "failure", "createdAt": "2026-12-18T04:37:00Z"},
+		{"databaseId": 4, "url": "u4", "conclusion": "success", "createdAt": "2026-12-18T03:00:00Z"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upstream, []byte("v2.11.8\nv2.11.9\nv2.12.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	args := []string{"status", "-test", "-in", cur, "-out", out, "-runs", runs, "-upstream", upstream,
+		"-track", "2.11.x", "-run-id", "7", "-run-url", "u7", "-trigger", "daily", "-result", "success"}
+	if err := run(args, t0); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s channel.Status
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.LastRun.ID != 7 || s.LastRun.Trigger != "daily" || s.LastRun.Result != "success" {
+		t.Errorf("last run %+v", s.LastRun)
+	}
+	if s.LastFailure == nil || s.LastFailure.ID != 5 {
+		t.Errorf("last failure %+v, want run 5", s.LastFailure)
+	}
+	if s.Upstream.NewestPatch != "2.11.9" || s.Upstream.NewMinor != "2.12" {
+		t.Errorf("upstream %+v, want patch 2.11.9 and minor 2.12", s.Upstream)
+	}
+	if s.Manifest == nil || s.Channels["dockmesh"]["2.11.x"].Canary.Version != "2.11.8" {
+		t.Errorf("manifest %+v channels %+v", s.Manifest, s.Channels)
+	}
+
+	for _, bad := range [][]string{{"-result", "ok"}, {"-track", "2.11"}} {
+		if err := run(append(append([]string{}, args...), bad...), t0); err == nil {
+			t.Errorf("status with %v succeeded", bad)
+		}
+	}
+
+	missing := append(append([]string{}, args...), "-upstream", filepath.Join(dir, "none.txt"))
+	if err := run(missing, t0); err != nil {
+		t.Errorf("a missing upstream list must leave upstream unknown, got %v", err)
+	}
+}
+
+func TestStatusWithoutManifest(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "status.json")
+	err := run([]string{"status", "-in", filepath.Join(dir, "none.json"), "-out", out, "-track", "2.11.x", "-result", "failure", "-run-id", "3"}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"manifest": null`) || !strings.Contains(string(b), `"last_failure": {`) {
+		t.Errorf("status without a manifest:\n%s", b)
 	}
 }

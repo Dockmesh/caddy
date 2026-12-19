@@ -1,0 +1,10 @@
+dns01.duckdns.org {
+	tls {
+		issuer acme {
+			dir https://pebble:14000/dir
+			dns duckdns 00000000-0000-4000-8000-000000000000
+			resolvers 10.231.0.5:53
+		}
+	}
+	respond "dns-01 ok"
+}

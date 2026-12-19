@@ -1,0 +1,73 @@
+# Isolated ACME test bed: Pebble as the CA, fakedns as the only DNS server
+# and the DuckDNS API. The network has no route out, so nothing here can
+# reach a real CA or DNS provider.
+name: ${COMPOSE_PROJECT_NAME:-caddy-pipeline-test}
+
+networks:
+  acme:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.231.0.0/24
+
+services:
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+    command: -config /etc/pebble/config.json -dnsserver 10.231.0.5:53
+    environment:
+      PEBBLE_VA_NOSLEEP: "1"
+      PEBBLE_WFE_NONCEREJECT: "0"
+    volumes:
+      - ./pebble-config.json:/etc/pebble/config.json:ro
+      - ${CERTS_DIR}:/certs:ro
+    networks:
+      acme:
+        ipv4_address: 10.231.0.4
+
+  fakedns:
+    image: golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa
+    working_dir: /src
+    command: go run .
+    environment:
+      ANSWER_IPV4: 10.231.0.10
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=mod
+      GOCACHE: /tmp/gocache
+    volumes:
+      - ./fakedns:/src:ro
+      - ${CERTS_DIR}:/certs:ro
+    healthcheck:
+      test: [CMD, nc, -z, 127.0.0.1, "443"]
+      interval: 1s
+      retries: 120
+    networks:
+      acme:
+        ipv4_address: 10.231.0.5
+
+  caddy:
+    image: ${CADDY_IMAGE:?}
+    command: caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    environment:
+      SSL_CERT_FILE: /certs/ca.pem
+    extra_hosts:
+      - www.duckdns.org:10.231.0.5
+    volumes:
+      - ${CADDYFILE:?}:/etc/caddy/Caddyfile:ro
+      - ${CERTS_DIR}:/certs:ro
+    depends_on:
+      pebble:
+        condition: service_started
+      fakedns:
+        condition: service_healthy
+    networks:
+      acme:
+        ipv4_address: 10.231.0.10
+
+  client:
+    image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+    profiles: [client]
+    volumes:
+      - ${CERTS_DIR}:/certs
+    networks:
+      acme:
+        ipv4_address: 10.231.0.20

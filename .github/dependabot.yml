@@ -7,6 +7,9 @@ updates:
     groups:
       caddy-modules:
         patterns: ['*']
+    # Indirect modules end up in the binary too.
+    allow:
+      - dependency-type: all
     # A new Caddy minor is a new track, which needs a Dockmesh release.
     ignore:
       - dependency-name: github.com/caddyserver/caddy/v2

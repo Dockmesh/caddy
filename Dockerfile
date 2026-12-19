@@ -18,11 +18,11 @@ COPY build/go.mod build/go.sum ./
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     if [ -n "$GO_TOOLCHAIN" ]; then export GOTOOLCHAIN="$GO_TOOLCHAIN"; fi; \
     go mod download
-COPY build/main.go ./
+COPY build/ ./
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     set -eu; \
     if [ -n "$GO_TOOLCHAIN" ]; then export GOTOOLCHAIN="$GO_TOOLCHAIN"; fi; \
-    if [ -n "$CADDY_VERSION" ]; then \
+    if [ -n "$CADDY_VERSION" ] && ! grep -Eq "^[[:space:]]*github.com/caddyserver/caddy/v2 v${CADDY_VERSION}$" go.mod; then \
       go get "github.com/caddyserver/caddy/v2@v${CADDY_VERSION}"; \
       go mod tidy; \
     fi; \

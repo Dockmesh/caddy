@@ -4,12 +4,12 @@ go 1.27.3
 
 require (
 	github.com/caddy-dns/cloudflare v0.2.4
-	github.com/caddy-dns/duckdns v0.5.0
 	github.com/caddy-dns/googleclouddns v1.1.0
 	github.com/caddy-dns/hetzner/v2 v2.0.1
 	github.com/caddy-dns/ovh v1.1.1
 	github.com/caddy-dns/route53 v1.6.3
 	github.com/caddyserver/caddy/v2 v2.11.9
+	github.com/libdns/duckdns v0.3.0
 )
 
 require (
@@ -94,7 +94,6 @@ require (
 	github.com/klauspost/compress v1.20.1 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/libdns/cloudflare v0.2.2 // indirect
-	github.com/libdns/duckdns v0.3.0 // indirect
 	github.com/libdns/googleclouddns v1.2.0 // indirect
 	github.com/libdns/hetzner/v2 v2.0.1 // indirect
 	github.com/libdns/libdns v1.1.1 // indirect

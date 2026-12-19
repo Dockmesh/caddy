@@ -1,0 +1,154 @@
+name: ci
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: Test the channel tool
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: Test the Caddy build
+        working-directory: build
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: Vet the test DNS server
+        working-directory: test/fakedns
+        run: go vet ./...
+      - name: Lint workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  licenses:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: build/go.mod
+          cache: false
+      # OFL-1.1 covers a font embedded in chroma's SVG formatter (data).
+      - name: Licenses of everything linked into Caddy
+        working-directory: build
+        run: |
+          go run github.com/google/go-licenses/v2@v2.0.1 check . \
+            --ignore github.com/dockmesh/caddy \
+            --allowed_licenses=MIT,MIT-0,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC,MPL-2.0,0BSD,Unlicense,CC0-1.0,BlueOak-1.0.0,OFL-1.1
+
+  image:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/image.yml
+
+  official:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pipeline tests on the official image of the track
+        run: |
+          version="$(awk '$1 == "github.com/caddyserver/caddy/v2" {sub(/^v/, "", $2); print $2}' build/go.mod)"
+          test/run.sh --official --image "caddy:$version" --expect-version "$version"
+
+  # Proves the signing path before it runs on main: keyless signature of
+  # the image and of a manifest with this run's identity, offline bundle
+  # verification, and that the release identity does not match it.
+  sign-dry-run:
+    needs: image
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    services:
+      registry:
+        image: registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+        ports:
+          - 127.0.0.1:5000:5000
+    env:
+      ISSUER: https://token.actions.githubusercontent.com
+      RELEASE_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/heads/main
+      RUN_IDENTITY: https://github.com/${{ github.workflow_ref }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+      VERSION: ${{ needs.image.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: caddy-image
+      - name: Push to a local registry
+        run: |
+          mkdir layout
+          tar -xf image.tar -C layout
+          docker buildx imagetools create -t localhost:5000/caddy:dry-run "oci-layout://$PWD/layout@$DIGEST"
+      - name: Sign and verify the image
+        env:
+          IMAGE: localhost:5000/caddy@${{ needs.image.outputs.digest }}
+        run: |
+          cosign sign --yes --recursive --allow-http-registry "$IMAGE"
+          cosign verify --allow-http-registry "$IMAGE" \
+            --certificate-identity "$RUN_IDENTITY" --certificate-oidc-issuer "$ISSUER" > /dev/null
+          if cosign verify --allow-http-registry "$IMAGE" \
+            --certificate-identity "$RELEASE_IDENTITY" --certificate-oidc-issuer "$ISSUER" > /dev/null 2>&1; then
+            echo "::error::a pull request signature passed as the release identity"
+            exit 1
+          fi
+      - name: Sign and verify a channel manifest
+        run: |
+          go run ./cmd/channel canary -in none.json -out channel.json -version "$VERSION" -digest "$DIGEST"
+          go run ./cmd/channel validate -in channel.json
+          cosign sign-blob --yes --bundle channel.json.sigstore.json channel.json
+          cosign verify-blob --offline --bundle channel.json.sigstore.json \
+            --certificate-identity "$RUN_IDENTITY" --certificate-oidc-issuer "$ISSUER" channel.json
+          if cosign verify-blob --offline --bundle channel.json.sigstore.json \
+            --certificate-identity "$RELEASE_IDENTITY" --certificate-oidc-issuer "$ISSUER" channel.json 2>/dev/null; then
+            echo "::error::a pull request signature passed as the release identity"
+            exit 1
+          fi
+          sed 's/"serial": [0-9]*/"serial": 1/' channel.json > replay.json
+          if cosign verify-blob --offline --bundle channel.json.sigstore.json \
+            --certificate-identity "$RUN_IDENTITY" --certificate-oidc-issuer "$ISSUER" replay.json 2>/dev/null; then
+            echo "::error::a manifest with a changed serial still verified"
+            exit 1
+          fi

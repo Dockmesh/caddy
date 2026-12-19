@@ -94,8 +94,6 @@ github.com/bits-and-blooms/bitset v1.25.0 h1:0Ro0qF4abCkM6SqWPVj29sFhAbMPAZpaDD7
 github.com/bits-and-blooms/bitset v1.25.0/go.mod h1:7hO7Gc7Pp1vODcmWvKMRA9BNmbv6a/7QIWpPxHddWR8=
 github.com/caddy-dns/cloudflare v0.2.4 h1:h51SY6+JeevBcPtQ6xZxGRakYzbGiOXeJCFowQj/bGg=
 github.com/caddy-dns/cloudflare v0.2.4/go.mod h1:Rge8GoKEa65RIUd1GQ9DmOmnjD9FMztz5yiaKvf351E=
-github.com/caddy-dns/duckdns v0.5.0 h1:XD2xNOzsMZpYTiaXWpJE2i3iWfMucIs8lE+QvuuRjYk=
-github.com/caddy-dns/duckdns v0.5.0/go.mod h1:h+OP22+TarY/S+GWj1Ry/+ZSnNEV2oLOuX5iSRUdim0=
 github.com/caddy-dns/googleclouddns v1.1.0 h1:SDxKxFh7d5Jq2/JPnu9Jv8ErOIdfXmK+Oad0qVzQi80=
 github.com/caddy-dns/googleclouddns v1.1.0/go.mod h1:AZi+AbX4Smr7bs+UThyCksUC1H7reBu69zrZ5a3/KVc=
 github.com/caddy-dns/hetzner/v2 v2.0.1 h1:lNv0M68UOtuBPLQ8VBeu7nByMNl+gRRa2B2H4RgMbYI=

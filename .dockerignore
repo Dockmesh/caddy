@@ -1,4 +1,3 @@
 *
-!build/go.mod
-!build/go.sum
-!build/main.go
+!build/
+build/**/*_test.go

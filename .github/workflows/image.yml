@@ -1,0 +1,146 @@
+# Builds the multi-arch image once and runs the pipeline tests on both
+# architectures against exactly those bytes. Called by ci.yml and
+# release.yml; it never pushes to a public registry or signs anything.
+name: image
+
+on:
+  workflow_call:
+    inputs:
+      caddy_version:
+        description: Caddy version to build; empty means the one in build/go.mod
+        type: string
+        default: ""
+      go_toolchain:
+        description: Go toolchain (go1.27.6); empty means the one of the build image
+        type: string
+        default: ""
+    outputs:
+      digest:
+        description: Index digest of the built image
+        value: ${{ jobs.build.outputs.digest }}
+      version:
+        description: Caddy version in the image
+        value: ${{ jobs.build.outputs.version }}
+      go:
+        description: Go toolchain the image was built with
+        value: ${{ jobs.build.outputs.go }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      version: ${{ steps.inputs.outputs.version }}
+      go: ${{ steps.inputs.outputs.go }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Resolve inputs
+        id: inputs
+        env:
+          CADDY_VERSION: ${{ inputs.caddy_version }}
+          GO_TOOLCHAIN: ${{ inputs.go_toolchain }}
+        run: |
+          if [ -z "$CADDY_VERSION" ]; then
+            CADDY_VERSION="$(awk '$1 == "github.com/caddyserver/caddy/v2" {sub(/^v/, "", $2); print $2}' build/go.mod)"
+          fi
+          if [ -z "$GO_TOOLCHAIN" ]; then
+            GO_TOOLCHAIN="go$(sed -n 's/.* golang:\([0-9.]*\)-alpine.*/\1/p' Dockerfile | head -n 1)"
+          fi
+          [[ "$CADDY_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad Caddy version '$CADDY_VERSION'"; exit 1; }
+          [[ "$GO_TOOLCHAIN" =~ ^go[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad Go toolchain '$GO_TOOLCHAIN'"; exit 1; }
+          {
+            echo "version=$CADDY_VERSION"
+            echo "go=$GO_TOOLCHAIN"
+            echo "epoch=$(git log -1 --format=%ct)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        id: build
+        env:
+          CADDY_VERSION: ${{ steps.inputs.outputs.version }}
+          GO_TOOLCHAIN: ${{ steps.inputs.outputs.go }}
+          SOURCE_DATE_EPOCH: ${{ steps.inputs.outputs.epoch }}
+        run: |
+          build() {
+            docker buildx build "$@" \
+              --platform linux/amd64,linux/arm64 \
+              --build-arg CADDY_VERSION="$CADDY_VERSION" \
+              --build-arg GO_TOOLCHAIN="$GO_TOOLCHAIN" \
+              --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+              --label org.opencontainers.image.version="$CADDY_VERSION" \
+              --label org.opencontainers.image.revision="$GITHUB_SHA" \
+              .
+          }
+          build --sbom=true --provenance=mode=max \
+            --metadata-file meta.json \
+            --output type=oci,dest=image.tar,rewrite-timestamp=true
+          echo "digest=$(jq -r '."containerimage.digest"' meta.json)" >> "$GITHUB_OUTPUT"
+
+          # Second build without cache: the platform images must come out
+          # bit for bit the same. Only the attestations (build times) differ.
+          build --no-cache --provenance=false \
+            --output type=oci,dest=rebuild.tar,rewrite-timestamp=true
+          platforms() {
+            mkdir -p "$2"
+            tar -xf "$1" -C "$2"
+            index="$(jq -r '.manifests[0].digest' "$2/index.json" | cut -d: -f2)"
+            jq -r '.manifests[] | select(.platform.os == "linux") | "\(.platform.architecture) \(.digest)"' \
+              "$2/blobs/sha256/$index" | sort
+          }
+          first="$(platforms image.tar first)"
+          second="$(platforms rebuild.tar second)"
+          echo "$first"
+          if [ "$first" != "$second" ]; then
+            echo "::error::build is not reproducible"
+            echo "$second"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: caddy-image
+          path: image.tar
+          retention-days: 3
+          if-no-files-found: error
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    services:
+      registry:
+        image: registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+        ports:
+          - 127.0.0.1:5000:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: caddy-image
+      - name: Load the built image into a local registry
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          mkdir layout
+          tar -xf image.tar -C layout
+          docker buildx imagetools create -t localhost:5000/caddy:test "oci-layout://$PWD/layout@$DIGEST"
+      - name: Pipeline tests
+        env:
+          IMAGE: localhost:5000/caddy@${{ needs.build.outputs.digest }}
+          VERSION: ${{ needs.build.outputs.version }}
+          GO_TOOLCHAIN: ${{ needs.build.outputs.go }}
+        run: test/run.sh --image "$IMAGE" --expect-version "$VERSION" --expect-go "$GO_TOOLCHAIN"

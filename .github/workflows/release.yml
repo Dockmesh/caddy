@@ -1,0 +1,411 @@
+# The only workflow that publishes. Its file name and ref
+# (release.yml@refs/heads/main) are the signing identity that Dockmesh
+# servers check, so publishing and signing stay in this file: a reusable
+# workflow would sign with its own identity.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - build/**
+      - test/**
+      - .github/workflows/image.yml
+      - .github/workflows/release.yml
+  schedule:
+    - cron: "7 * * * *"   # rollout ramp and daily re-signing
+    - cron: "37 4 * * *"  # new Caddy patch, Go patch or vulnerability
+  workflow_dispatch:
+    inputs:
+      action:
+        description: build, report (canary result), promote (skip checks), kill (kill switch), tick
+        type: choice
+        options: [build, report, promote, kill, tick]
+        default: build
+      image:
+        description: Which image the action applies to
+        type: choice
+        options: [dockmesh, official]
+        default: dockmesh
+      track:
+        description: Track, e.g. 2.11.x (report, promote, kill)
+        type: string
+      digest:
+        description: Canary digest the result is for (report)
+        type: string
+      check:
+        description: Canary check that reports (report)
+        type: choice
+        options: [none, lab, gate]
+        default: none
+      result:
+        description: Check result (report)
+        type: choice
+        options: [none, pass, fail]
+        default: none
+      security:
+        description: The build fixes a security issue (faster rollout)
+        type: boolean
+        default: false
+      reason:
+        description: Why the kill switch is used (kill)
+        type: string
+
+permissions: {}
+
+env:
+  IMAGE_REPO: ghcr.io/dockmesh/caddy
+  RELEASE_TAG: channel
+  ISSUER: https://token.actions.githubusercontent.com
+  IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/heads/main
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      op: ${{ steps.plan.outputs.op }}
+      build: ${{ steps.plan.outputs.build }}
+      caddy_version: ${{ steps.plan.outputs.caddy_version }}
+      go_toolchain: ${{ steps.plan.outputs.go_toolchain }}
+      security: ${{ steps.plan.outputs.security }}
+      official_version: ${{ steps.plan.outputs.official_version }}
+      official_digest: ${{ steps.plan.outputs.official_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          ACTION: ${{ inputs.action }}
+          IN_TRACK: ${{ inputs.track }}
+          IN_DIGEST: ${{ inputs.digest }}
+          IN_CHECK: ${{ inputs.check }}
+          IN_RESULT: ${{ inputs.result }}
+          IN_SECURITY: ${{ inputs.security }}
+          IN_REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+
+          case "$EVENT" in
+          push)
+            out op canary; out build true; out security false
+            exit 0 ;;
+          workflow_dispatch)
+            case "$ACTION" in
+            build)
+              out op canary; out build true; out security "$IN_SECURITY"
+              exit 0 ;;
+            tick)
+              out op tick; exit 0 ;;
+            report|promote|kill)
+              [[ "$IN_TRACK" =~ ^[0-9]+\.[0-9]+\.x$ ]] || { echo "::error::bad track '$IN_TRACK'"; exit 1; }
+              if [ "$ACTION" = report ]; then
+                [[ "$IN_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest"; exit 1; }
+                [ "$IN_CHECK" != none ] && [ "$IN_RESULT" != none ] || { echo "::error::report needs check and result"; exit 1; }
+              fi
+              if [ "$ACTION" = kill ] && [ -z "$IN_REASON" ]; then
+                echo "::error::kill needs a reason"; exit 1
+              fi
+              out op "$ACTION"; exit 0 ;;
+            esac
+            echo "::error::unknown action '$ACTION'"; exit 1 ;;
+          schedule)
+            if [ "$SCHEDULE" = "7 * * * *" ]; then
+              out op tick; exit 0
+            fi ;;
+          *)
+            echo "::error::unexpected event $EVENT"; exit 1 ;;
+          esac
+
+          # Daily check: compare what a build would use now with what the
+          # current canary was built from.
+          go build -o "$RUNNER_TEMP/channel" ./cmd/channel
+          channel() { "$RUNNER_TEMP/channel" "$@"; }
+
+          pinned="$(awk '$1 == "github.com/caddyserver/caddy/v2" {sub(/^v/, "", $2); print $2}' build/go.mod)"
+          minor="${pinned%.*}"
+          track="$minor.x"
+          caddy="$(curl -fsS https://proxy.golang.org/github.com/caddyserver/caddy/v2/@v/list |
+            grep -E "^v${minor//./\\.}\.[0-9]+$" | sed 's/^v//' | sort -V | tail -n 1 || true)"
+          if [ -z "$caddy" ] || [ "$(printf '%s\n%s\n' "$pinned" "$caddy" | sort -V | tail -n 1)" != "$caddy" ]; then
+            caddy="$pinned"
+          fi
+
+          builder_go="$(sed -n 's/.* golang:\([0-9.]*\)-alpine.*/\1/p' Dockerfile | head -n 1)"
+          gotc="go$builder_go"
+          go_latest="$(curl -fsS 'https://go.dev/dl/?mode=json' |
+            jq -r --arg m "go${builder_go%.*}." '[.[] | select(.stable) | .version | select(startswith($m))][0] // empty')"
+          if [ -n "$go_latest" ] && [ "$(printf '%s\n%s\n' "$gotc" "$go_latest" | sort -V | tail -n 1)" = "$go_latest" ]; then
+            gotc="$go_latest"
+          fi
+
+          cur="$RUNNER_TEMP/cur/channel.json"
+          have_manifest=false
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p channel.json -D "$RUNNER_TEMP/cur"
+            have_manifest=true
+          fi
+
+          build=true
+          security=false
+          if $have_manifest; then
+            if [ "$(channel show -in "$cur" -track "$track" -field canary.caddy)" = "$caddy" ] &&
+              [ "$(channel show -in "$cur" -track "$track" -field canary.go)" = "$gotc" ]; then
+              build=false
+            fi
+            if [ "$(channel show -in "$cur" -track "$track" -field withdrawn -version "$caddy" -go "$gotc")" = true ]; then
+              echo "::warning::Caddy $caddy with $gotc was withdrawn before; not building it again"
+              build=false
+            fi
+
+            canary_digest="$(channel show -in "$cur" -track "$track" -field canary.digest)"
+            if [ -n "$canary_digest" ]; then
+              cid="$(docker create --platform linux/amd64 "$IMAGE_REPO@$canary_digest")"
+              docker cp "$cid:/usr/bin/caddy" "$RUNNER_TEMP/caddy-bin"
+              docker rm "$cid" > /dev/null
+              rc=0
+              go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -mode=binary "$RUNNER_TEMP/caddy-bin" || rc=$?
+              if [ "$rc" -eq 3 ]; then
+                security=true
+                if [ "$build" = false ]; then
+                  echo "::error::the canary image has known vulnerabilities and no newer Caddy or Go patch exists; build/go.mod needs a module update"
+                  exit 1
+                fi
+              elif [ "$rc" -ne 0 ]; then
+                echo "::error::govulncheck failed"; exit 1
+              fi
+            fi
+          fi
+
+          official_version=""
+          official_digest=""
+          if digest="$(docker buildx imagetools inspect "caddy:$caddy" --format '{{json .Manifest.Digest}}' 2>/dev/null | jq -r .)"; then
+            if ! $have_manifest || [ "$(channel show -in "$cur" -image official -track "$track" -field canary.digest)" != "$digest" ]; then
+              official_version="$caddy"
+              official_digest="$digest"
+            fi
+          fi
+
+          if [ "$build" = false ] && [ -z "$official_digest" ]; then
+            out op tick
+          else
+            out op canary
+          fi
+          out build "$build"
+          out caddy_version "$caddy"
+          out go_toolchain "$gotc"
+          out security "$security"
+          out official_version "$official_version"
+          out official_digest "$official_digest"
+
+  image:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/image.yml
+    with:
+      caddy_version: ${{ needs.plan.outputs.caddy_version }}
+      go_toolchain: ${{ needs.plan.outputs.go_toolchain }}
+
+  official:
+    needs: plan
+    if: needs.plan.outputs.official_digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pipeline tests on the official image
+        env:
+          IMAGE: docker.io/library/caddy@${{ needs.plan.outputs.official_digest }}
+          VERSION: ${{ needs.plan.outputs.official_version }}
+        run: test/run.sh --official --image "$IMAGE" --expect-version "$VERSION"
+
+  publish:
+    needs: [plan, image]
+    if: needs.plan.outputs.build == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      DIGEST: ${{ needs.image.outputs.digest }}
+      VERSION: ${{ needs.image.outputs.version }}
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: caddy-image
+      - name: Push the tested image
+        run: |
+          mkdir layout
+          tar -xf image.tar -C layout
+          docker buildx imagetools create \
+            -t "$IMAGE_REPO:$VERSION" -t "$IMAGE_REPO:${VERSION%.*}" \
+            "oci-layout://$PWD/layout@$DIGEST"
+          pushed="$(docker buildx imagetools inspect "$IMAGE_REPO:$VERSION" --format '{{json .Manifest.Digest}}' | jq -r .)"
+          [ "$pushed" = "$DIGEST" ] || { echo "::error::pushed $pushed, built $DIGEST"; exit 1; }
+      - name: Sign
+        run: |
+          cosign sign --yes --recursive "$IMAGE_REPO@$DIGEST"
+          cosign verify "$IMAGE_REPO@$DIGEST" \
+            --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" > /dev/null
+
+  channel:
+    needs: [plan, image, official, publish]
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      needs.plan.result == 'success' && needs.plan.outputs.op != '' &&
+      (needs.image.result == 'success' || needs.image.result == 'skipped') &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped') &&
+      (needs.official.result == 'success' || needs.official.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Serialises manifest writes. A pending run can be replaced by a newer
+    # one; reporters re-dispatch when their run ends as cancelled.
+    concurrency:
+      group: channel-manifest
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Fetch and verify the current manifest
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir cur
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -D cur \
+              -p channel.json -p channel.json.sigstore.json
+            cosign verify-blob --bundle cur/channel.json.sigstore.json \
+              --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" cur/channel.json
+            cp cur/channel.json work.json
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Update
+        id: update
+        env:
+          OP: ${{ needs.plan.outputs.op }}
+          BUILT: ${{ needs.plan.outputs.build }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          VERSION: ${{ needs.image.outputs.version }}
+          GO_TOOLCHAIN: ${{ needs.image.outputs.go }}
+          SECURITY: ${{ needs.plan.outputs.security }}
+          OFFICIAL_VERSION: ${{ needs.plan.outputs.official_version }}
+          OFFICIAL_DIGEST: ${{ needs.plan.outputs.official_digest }}
+          IN_IMAGE: ${{ inputs.image }}
+          IN_TRACK: ${{ inputs.track }}
+          IN_DIGEST: ${{ inputs.digest }}
+          IN_CHECK: ${{ inputs.check }}
+          IN_RESULT: ${{ inputs.result }}
+          IN_REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/channel" ./cmd/channel
+          changed=false
+          apply() {
+            "$RUNNER_TEMP/channel" "$@" -in work.json -out next.json | tee step.out
+            if grep -qx 'changed=true' step.out; then
+              mv next.json work.json
+              changed=true
+            fi
+          }
+
+          case "$OP" in
+          canary)
+            if [ "$BUILT" = true ]; then
+              sec=()
+              if [ "$SECURITY" = true ]; then sec=(-security); fi
+              apply canary -image dockmesh -version "$VERSION" -digest "$DIGEST" \
+                -go "$GO_TOOLCHAIN" -commit "$GITHUB_SHA" "${sec[@]}"
+            fi
+            if [ -n "$OFFICIAL_DIGEST" ]; then
+              apply canary -image official -version "$OFFICIAL_VERSION" -digest "$OFFICIAL_DIGEST"
+            fi ;;
+          report)
+            apply report -image "$IN_IMAGE" -track "$IN_TRACK" -digest "$IN_DIGEST" \
+              -check "$IN_CHECK" -result "$IN_RESULT" ;;
+          promote)
+            apply promote -image "$IN_IMAGE" -track "$IN_TRACK" ;;
+          kill)
+            apply kill -image "$IN_IMAGE" -track "$IN_TRACK" -reason "$IN_REASON" ;;
+          tick) ;;
+          *) echo "::error::unknown op $OP"; exit 1 ;;
+          esac
+          if [ -f work.json ]; then
+            apply tick
+          fi
+
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          if [ "$changed" = true ]; then
+            mv work.json channel.json
+            "$RUNNER_TEMP/channel" validate -in channel.json
+            if [ -f cur/channel.json ]; then
+              old="$(jq .serial cur/channel.json)"
+              new="$(jq .serial channel.json)"
+              [ "$new" -gt "$old" ] || { echo "::error::serial did not rise ($old -> $new)"; exit 1; }
+            fi
+          fi
+      - name: Sign and publish
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXISTS: ${{ steps.fetch.outputs.exists }}
+        run: |
+          cosign sign-blob --yes --bundle channel.json.sigstore.json channel.json
+          cosign verify-blob --offline --bundle channel.json.sigstore.json \
+            --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" channel.json
+          if [ "$EXISTS" != true ]; then
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target main --latest \
+              --title "Channel manifest" \
+              --notes "Signed channel manifest for Dockmesh proxy image updates. See docs/channel-manifest.md."
+          fi
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            channel.json channel.json.sigstore.json

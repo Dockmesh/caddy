@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pipeline tests for a Caddy image. Nothing is published unless this passes.
 #
-#   test/run.sh --image REF [--expect-version 2.11.9] [--official]
+#   test/run.sh --image REF [--expect-version 2.11.9] [--expect-go go1.27.5] [--official]
 #
 # --official tests the upstream caddy image: no DNS modules, so only the
 # config, HTTP-01 and TLS-ALPN-01 checks run.
@@ -9,11 +9,13 @@ set -euo pipefail
 
 image=""
 expect_version=""
+expect_go=""
 official=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--image) image="$2"; shift 2 ;;
 	--expect-version) expect_version="$2"; shift 2 ;;
+	--expect-go) expect_go="$2"; shift 2 ;;
 	--official) official=1; shift ;;
 	*) echo "unknown argument: $1" >&2; exit 2 ;;
 	esac
@@ -49,12 +51,18 @@ caddy_offline() {
 	docker run --rm --network none --entrypoint caddy "$@"
 }
 
-docker pull -q "$image" >/dev/null 2>&1 || docker image inspect "$image" >/dev/null || fail "image $image not found"
+docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null || fail "image $image not found"
 
 if [ -n "$expect_version" ]; then
 	got="$(caddy_offline "$image" version | awk '{print $1}')"
 	[ "$got" = "v$expect_version" ] || fail "caddy version is $got, want v$expect_version"
 	pass "caddy version $got"
+fi
+
+if [ -n "$expect_go" ]; then
+	got="$(caddy_offline "$image" build-info | awk '$1 == "go" {print $2}')"
+	[ "$got" = "$expect_go" ] || fail "built with $got, want $expect_go"
+	pass "built with $got"
 fi
 
 if [ "$official" -eq 0 ]; then

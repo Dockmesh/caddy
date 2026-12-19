@@ -26,8 +26,10 @@ Alpine image, so it is a drop-in replacement.
   them loads, and real certificate issuance works against a test ACME CA
   over HTTP-01, TLS-ALPN-01 and DNS-01. A failed test publishes nothing.
 - New Caddy and Go patch releases are picked up daily and built, tested,
-  signed and published automatically. A known vulnerability without such a
-  patch release fails the daily run until the modules are updated.
+  signed and published automatically. A known vulnerability that has a
+  fixed module release but no new Caddy or Go patch fails the daily run
+  until the modules are updated; one without any fixed release is listed as
+  a warning in the run.
 
 ## Updates
 

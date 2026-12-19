@@ -255,16 +255,25 @@ jobs:
               cid="$(docker create --platform linux/amd64 "$IMAGE_REPO@$canary_digest")"
               docker cp "$cid:/usr/bin/caddy" "$RUNNER_TEMP/caddy-bin"
               docker rm "$cid" > /dev/null
-              rc=0
-              go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -mode=binary "$RUNNER_TEMP/caddy-bin" || rc=$?
-              if [ "$rc" -eq 3 ]; then
+              GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+              "$RUNNER_TEMP/bin/govulncheck" -mode=binary -format json "$RUNNER_TEMP/caddy-bin" > "$RUNNER_TEMP/vulns.json" ||
+                { echo "::error::govulncheck failed"; exit 1; }
+              # Only a vulnerability with a fixed release can be acted on.
+              fixable="$(jq -r 'select(.finding and (.finding.fixed_version // "") != "") |
+                "\(.finding.osv) \(.finding.trace[0].module)@\(.finding.trace[0].version), fixed in \(.finding.fixed_version)"' \
+                "$RUNNER_TEMP/vulns.json" | sort -u)"
+              unfixed="$(jq -r 'select(.finding and (.finding.fixed_version // "") == "") | .finding.osv' \
+                "$RUNNER_TEMP/vulns.json" | sort -u | paste -sd ' ')"
+              if [ -n "$unfixed" ]; then
+                echo "::warning::known vulnerabilities without a fixed version: $unfixed"
+              fi
+              if [ -n "$fixable" ]; then
+                echo "$fixable"
                 security=true
                 if [ "$build" = false ]; then
-                  echo "::error::the canary image has known vulnerabilities and no newer Caddy or Go patch exists; build/go.mod needs a module update"
+                  echo "::error::the canary image has vulnerabilities with fixed releases and no newer Caddy or Go patch exists; build/go.mod needs a module update"
                   exit 1
                 fi
-              elif [ "$rc" -ne 0 ]; then
-                echo "::error::govulncheck failed"; exit 1
               fi
             fi
           fi

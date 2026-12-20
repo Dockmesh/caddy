@@ -111,6 +111,18 @@ func TestProvision(t *testing.T) {
 	if p.ClientSecret != "service-account-secret" {
 		t.Fatalf("client_secret = %q, want the value from the environment", p.ClientSecret)
 	}
+
+	// Only secret fields read files or the environment.
+	p2 := Provider{Endpoint: "ovh-eu", ClientID: "{env.OVH_TEST_SECRET}", ClientSecret: "s"}
+	if err := p2.Provision(caddy.Context{}); err != nil {
+		t.Fatal(err)
+	}
+	if p2.ClientID != "{env.OVH_TEST_SECRET}" {
+		t.Fatalf("client_id = %q, want the placeholder left as is", p2.ClientID)
+	}
+	if p2.http.Timeout != requestTimeout {
+		t.Fatalf("timeout = %v", p2.http.Timeout)
+	}
 }
 
 func TestTXTQuoting(t *testing.T) {
@@ -217,32 +229,30 @@ func (rt redirect) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func withFake(t *testing.T) *fakeOVH {
+func withFake(t *testing.T) (*fakeOVH, *url.URL) {
 	t.Helper()
 	f := &fakeOVH{records: map[int64]record{}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
-	orig := http.DefaultClient.Transport
-	// The OAuth2 token source of go-ovh uses http.DefaultClient.
-	http.DefaultClient.Transport = redirect{u}
-	t.Cleanup(func() { http.DefaultClient.Transport = orig })
-	return f
+	return f, u
 }
 
-func provisioned(t *testing.T, secret string) *Provider {
+// provisioned is a service account provider whose token and API requests
+// all go to the fake.
+func provisioned(t *testing.T, fake *url.URL, secret string) *Provider {
 	t.Helper()
 	p := &Provider{Endpoint: "ovh-eu", ClientID: "sa-id", ClientSecret: secret}
 	if err := p.Provision(caddy.Context{}); err != nil {
 		t.Fatal(err)
 	}
-	p.client.Client.Transport = http.DefaultClient.Transport
+	p.http.Transport = redirect{fake}
 	return p
 }
 
 func TestServiceAccountAppendAndDelete(t *testing.T) {
-	f := withFake(t)
-	p := provisioned(t, "sa-secret")
+	f, u := withFake(t)
+	p := provisioned(t, u, "sa-secret")
 	ctx := context.Background()
 	txt := libdns.TXT{Name: "_acme-challenge.www", TTL: 2 * time.Minute, Text: "tOkEn-value_123"}
 
@@ -280,9 +290,9 @@ func TestServiceAccountAppendAndDelete(t *testing.T) {
 }
 
 func TestErrorsHideTheSecret(t *testing.T) {
-	f := withFake(t)
+	f, u := withFake(t)
 	f.authFail = true
-	p := provisioned(t, "sa-secret")
+	p := provisioned(t, u, "sa-secret")
 	_, err := p.AppendRecords(context.Background(), "example.com", []libdns.Record{libdns.TXT{Name: "x", Text: "y"}})
 	if err == nil {
 		t.Fatal("a refused token was accepted")

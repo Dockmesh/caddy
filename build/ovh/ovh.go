@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -17,7 +18,19 @@ import (
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/libdns/libdns"
 	"github.com/ovh/go-ovh/ovh"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/clientcredentials"
 )
+
+// tokenURLs are the OAuth2 token endpoints of the API endpoints a service
+// account can use.
+var tokenURLs = map[string]string{
+	"ovh-eu": "https://auth.eu.ovhcloud.com/oauth2/token",
+	"ovh-ca": "https://auth.ca.ovhcloud.com/oauth2/token",
+	"ovh-us": "https://auth.us.ovhcloud.com/oauth2/token",
+}
+
+const requestTimeout = 30 * time.Second
 
 // Provider manages TXT records in an OVHcloud DNS zone. The JSON fields of
 // the application key method are those of caddy-dns/ovh, so existing
@@ -32,6 +45,10 @@ type Provider struct {
 
 	mu     sync.Mutex
 	client *ovh.Client
+	http   *http.Client
+	// tokens is set for a service account; its token goes into client
+	// before every call.
+	tokens oauth2.TokenSource
 }
 
 func init() {
@@ -45,19 +62,24 @@ func (*Provider) CaddyModule() caddy.ModuleInfo {
 	}
 }
 
-// Provision resolves placeholders such as {file./run/secrets/ovh} and
-// creates the API client for the one sign-in method that is configured.
+// Provision resolves placeholders such as {file./run/secrets/ovh} in the
+// secret fields and creates the API client for the one sign-in method
+// that is configured.
 func (p *Provider) Provision(caddy.Context) error {
 	repl := caddy.NewReplacer()
+	for _, f := range []*string{&p.ClientSecret, &p.ApplicationSecret, &p.ConsumerKey} {
+		*f = repl.ReplaceAll(*f, "")
+	}
 	for _, f := range []*string{&p.Endpoint, &p.ClientID, &p.ClientSecret, &p.ApplicationKey, &p.ApplicationSecret, &p.ConsumerKey} {
-		*f = strings.TrimSpace(repl.ReplaceAll(*f, ""))
+		*f = strings.TrimSpace(*f)
 	}
 	if p.Endpoint == "" {
 		return errors.New("ovh: endpoint is required")
 	}
-	if _, ok := ovh.Endpoints[p.Endpoint]; !ok {
+	if _, ok := tokenURLs[p.Endpoint]; !ok {
 		return fmt.Errorf("ovh: unknown endpoint %q (ovh-eu, ovh-ca or ovh-us)", p.Endpoint)
 	}
+	p.http = &http.Client{Timeout: requestTimeout}
 	oauth := p.ClientID != "" || p.ClientSecret != ""
 	appKey := p.ApplicationKey != "" || p.ApplicationSecret != "" || p.ConsumerKey != ""
 	var (
@@ -71,7 +93,11 @@ func (p *Provider) Provision(caddy.Context) error {
 		if p.ClientID == "" || p.ClientSecret == "" {
 			return errors.New("ovh: client_id and client_secret are both required")
 		}
-		c, err = ovh.NewOAuth2Client(p.Endpoint, p.ClientID, p.ClientSecret)
+		// go-ovh's own token source has no timeout; this one shares the
+		// client's.
+		cc := clientcredentials.Config{ClientID: p.ClientID, ClientSecret: p.ClientSecret, TokenURL: tokenURLs[p.Endpoint], Scopes: []string{"all"}}
+		p.tokens = oauth2.ReuseTokenSource(nil, cc.TokenSource(context.WithValue(context.Background(), oauth2.HTTPClient, p.http)))
+		c, err = ovh.NewAccessTokenClient(p.Endpoint, "unset")
 	case appKey:
 		if p.ApplicationKey == "" || p.ApplicationSecret == "" || p.ConsumerKey == "" {
 			return errors.New("ovh: application_key, application_secret and consumer_key are all required")
@@ -84,8 +110,26 @@ func (p *Provider) Provision(caddy.Context) error {
 		return p.redact(fmt.Errorf("ovh: %w", err))
 	}
 	c.UserAgent = "dockmesh-caddy"
-	c.Timeout = 30 * time.Second
+	c.Client = p.http
+	c.Timeout = requestTimeout
 	p.client = c
+	return nil
+}
+
+// ready checks the provider was provisioned and puts a current access
+// token into the client of a service account. Callers hold mu.
+func (p *Provider) ready() error {
+	if p.client == nil {
+		return errors.New("ovh: provider not provisioned")
+	}
+	if p.tokens == nil {
+		return nil
+	}
+	tok, err := p.tokens.Token()
+	if err != nil {
+		return p.redact(fmt.Errorf("ovh: service account sign-in: %w", err))
+	}
+	p.client.AccessToken = tok.AccessToken
 	return nil
 }
 
@@ -99,10 +143,7 @@ type record struct {
 
 func toOVH(r libdns.Record) (record, error) {
 	rr := r.RR()
-	name := rr.Name
-	if name == "@" {
-		name = ""
-	}
+	name := subDomain(rr.Name)
 	if rr.Type == "" {
 		return record{}, errors.New("ovh: record has no type")
 	}
@@ -111,6 +152,15 @@ func toOVH(r libdns.Record) (record, error) {
 		data = quoteTXT(data)
 	}
 	return record{FieldType: rr.Type, SubDomain: name, TTL: max(int64(rr.TTL.Seconds()), 60), Target: data}, nil
+}
+
+// subDomain is a libdns record name as OVHcloud names it: the zone apex
+// is empty instead of "@".
+func subDomain(name string) string {
+	if name == "@" {
+		return ""
+	}
+	return name
 }
 
 func (r record) libdns() (libdns.Record, error) {
@@ -196,8 +246,8 @@ func zonePath(zone string) string {
 func (p *Provider) AppendRecords(ctx context.Context, zone string, recs []libdns.Record) ([]libdns.Record, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.client == nil {
-		return nil, errors.New("ovh: provider not provisioned")
+	if err := p.ready(); err != nil {
+		return nil, err
 	}
 	var added []libdns.Record
 	for _, r := range recs {
@@ -228,17 +278,13 @@ func (p *Provider) AppendRecords(ctx context.Context, zone string, recs []libdns
 func (p *Provider) DeleteRecords(ctx context.Context, zone string, recs []libdns.Record) ([]libdns.Record, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.client == nil {
-		return nil, errors.New("ovh: provider not provisioned")
+	if err := p.ready(); err != nil {
+		return nil, err
 	}
 	var deleted []libdns.Record
 	for _, r := range recs {
 		want := r.RR()
-		name := want.Name
-		if name == "@" {
-			name = ""
-		}
-		q := url.Values{"subDomain": {name}}
+		q := url.Values{"subDomain": {subDomain(want.Name)}}
 		if want.Type != "" {
 			q.Set("fieldType", want.Type)
 		}

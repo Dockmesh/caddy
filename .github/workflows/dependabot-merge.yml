@@ -1,0 +1,146 @@
+# Merges Dependabot's Go module updates once ci passed on the PR's exact
+# head commit, so module fixes reach the canary without a human. Only patch
+# and minor updates of modules in build/; a Caddy minor or major is a new
+# track and never merges here (dependabot.yml ignores it too). Everything
+# else (Dockerfile, Actions, compose) stays a manual merge.
+#
+# The repository has no required checks, so auto-merge alone would merge a
+# red PR at once: this workflow starts only after a green ci run. It never
+# checks out or runs code from the PR.
+name: dependabot-merge
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: dependabot-merge-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/go_modules/build/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Check and merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          pr="$(gh pr list -R "$REPO" --head "$BRANCH" --state open --json number,headRefOid,author,baseRefName \
+            --jq ".[] | select(.headRefOid == \"$SHA\" and .author.login == \"app/dependabot\" and .baseRefName == \"main\") | .number")"
+          if [ -z "$pr" ]; then
+            echo "no open Dependabot PR into main with head $SHA; nothing to do"; exit 0
+          fi
+
+          # The pipeline tests (both architectures), the Go tests, licenses and
+          # the official image must all have passed. The signing dry run is
+          # left out: it tests the signing path, not the modules, and a
+          # Dependabot run may not get an OIDC token.
+          jobs="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '.jobs[] | "\(.name)=\(.conclusion)"')"
+          for want in go licenses official "image / build" "image / test (ubuntu-24.04)" "image / test (ubuntu-24.04-arm)"; do
+            if ! grep -qxF "$want=success" <<< "$jobs"; then
+              echo "::notice::#$pr not merged: ci job '$want' did not pass: $(tr '\n' ' ' <<< "$jobs")"; exit 0
+            fi
+          done
+
+          files="$(gh pr view "$pr" -R "$REPO" --json files --jq '[.files[].path] | sort | join(" ")')"
+          case "$files" in
+            "build/go.mod build/go.sum"|"build/go.sum"|"build/go.mod") ;;
+            *) echo "::notice::#$pr not merged: changes more than build/go.mod and build/go.sum: $files"; exit 0 ;;
+          esac
+
+          # Dependabot writes every updated module with its update type into
+          # the commit message ("updated-dependencies:").
+          gh api "repos/$REPO/commits/$SHA" --jq '.commit.message' > "$RUNNER_TEMP/msg"
+          if ! why="$(python3 -I - "$RUNNER_TEMP/msg" <<'EOF'
+          import re, sys
+          def no(why):
+              print(why)
+              sys.exit(1)
+          msg = open(sys.argv[1]).read()
+          deps = re.split(r"^- dependency-name: *", msg.split("updated-dependencies:", 1)[-1], flags=re.M)[1:]
+          if not deps:
+              no("no updated-dependencies in the commit message")
+          for d in deps:
+              name = d.split("\n", 1)[0].strip()
+              t = re.search(r"^ +update-type: *(\S+)", d, re.M)
+              t = t.group(1) if t else ""
+              if t not in ("version-update:semver-patch", "version-update:semver-minor"):
+                  no(f"{name}: update type {t or 'missing'}")
+              if name == "github.com/caddyserver/caddy/v2" and t != "version-update:semver-patch":
+                  no(f"{name}: {t} is a new Caddy track")
+          EOF
+          )"; then
+            echo "::notice::#$pr not merged: $why"; exit 0
+          fi
+
+          # Version bumps only: no new module, and no change of the go,
+          # toolchain or replace lines.
+          base="$(gh pr view "$pr" -R "$REPO" --json baseRefOid --jq .baseRefOid)"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/build/go.mod?ref=$base" > "$RUNNER_TEMP/old.mod"
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/build/go.mod?ref=$SHA" > "$RUNNER_TEMP/new.mod"
+          if ! why="$(python3 -I - "$RUNNER_TEMP/old.mod" "$RUNNER_TEMP/new.mod" <<'EOF'
+          import re, sys
+          def parse(path):
+              mods, other, block = set(), [], ""
+              for line in open(path):
+                  line = line.split("//", 1)[0].strip()
+                  if not line:
+                      continue
+                  if line == ")":
+                      block = ""
+                      continue
+                  m = re.match(r"^(require|replace|exclude|retract)\s*\($", line)
+                  if m:
+                      block = m.group(1)
+                      continue
+                  kind, rest = (block, line) if block else (line.split()[0], line.split(None, 1)[1] if " " in line else "")
+                  if kind == "require":
+                      mods.add(rest.split()[0])
+                  else:
+                      other.append(f"{kind} {rest}")
+              return mods, sorted(other)
+          old_mods, old_other = parse(sys.argv[1])
+          new_mods, new_other = parse(sys.argv[2])
+          if new_mods - old_mods:
+              print(f"new modules {sorted(new_mods - old_mods)[:5]}")
+              sys.exit(1)
+          if old_other != new_other:
+              print(f"changes other than require versions: {sorted(set(old_other) ^ set(new_other))[:5]}")
+              sys.exit(1)
+          EOF
+          )"; then
+            echo "::notice::#$pr not merged: $why"; exit 0
+          fi
+
+          gh pr merge "$pr" -R "$REPO" --auto --squash --match-head-commit "$SHA"
+
+          # A merge by this workflow's token starts no push workflow, so the
+          # canary build is dispatched once the PR is merged.
+          for _ in $(seq 1 40); do
+            state="$(gh pr view "$pr" -R "$REPO" --json state --jq .state)"
+            if [ "$state" = MERGED ]; then
+              gh workflow run release.yml -R "$REPO" --ref main -f action=build
+              echo "#$pr merged; release build dispatched"; exit 0
+            fi
+            [ "$state" = OPEN ] || { echo "::error::#$pr is $state"; exit 1; }
+            sleep 30
+          done
+          echo "::error::#$pr not merged after 20 minutes"; exit 1

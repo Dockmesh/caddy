@@ -67,6 +67,14 @@ track is 2.11.x) is only reported in `status.json`, because Dockmesh pins
 the track and moving to it needs a Dockmesh release. Dependabot doesn't
 propose Caddy minor updates for the same reason.
 
+Dependabot's patch and minor updates of the Go modules in `build/` merge by
+themselves once every pipeline test passed on the PR's head commit
+(`dependabot-merge.yml`), and the merge starts a canary build. Dependabot
+proposes a release only after it is 3 (patch) or 7 (minor) days old. Major
+updates, updates that add a module or change the `go`, `toolchain` or
+`replace` lines, and updates of the Dockerfile, the Actions and the test
+setup stay manual merges.
+
 ## Pipeline status
 
 The release workflow publishes `status.json` next to the manifest after

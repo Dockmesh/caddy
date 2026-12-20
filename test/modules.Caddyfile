@@ -34,6 +34,16 @@ ovh.example.com {
 	tls {
 		dns ovh {
 			endpoint ovh-eu
+			client_id placeholder
+			client_secret placeholder
+		}
+	}
+}
+
+ovh-appkey.example.com {
+	tls {
+		dns ovh {
+			endpoint ovh-eu
 			application_key placeholder
 			application_secret placeholder
 			consumer_key placeholder

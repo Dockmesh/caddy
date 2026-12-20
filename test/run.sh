@@ -72,6 +72,13 @@ if [ "$official" -eq 0 ]; then
 	done
 	pass "all ${#modules[@]} DNS modules present"
 
+	# Dockmesh's OVH module signs in with a service account; the community
+	# module registered under the same ID can't. Caddy prints no package
+	# for modules of the main module, which build/ovh is part of.
+	caddy_offline "$image" list-modules --packages | grep -qx 'dns\.providers\.ovh' ||
+		fail "dns.providers.ovh is not the Dockmesh module"
+	pass "dns.providers.ovh is the Dockmesh module with OAuth2"
+
 	caddy_offline -v "$here/modules.Caddyfile:/etc/caddy/Caddyfile:ro" "$image" \
 		validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>"$work/validate.log" ||
 		{ cat "$work/validate.log" >&2; fail "config with every DNS module does not load"; }

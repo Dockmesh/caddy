@@ -7,12 +7,29 @@ upstream Caddy plus the DNS provider modules for
 - Google Cloud DNS (`dns googleclouddns`)
 - Amazon Route53 (`dns route53`)
 - Hetzner (`dns hetzner`)
-- OVH (`dns ovh`)
+- OVHcloud (`dns ovh`), with an OAuth2 service account or an application key
 - DuckDNS (`dns duckdns`)
 
 Image: `ghcr.io/dockmesh/caddy`, for `linux/amd64` and `linux/arm64`. The
 file layout, environment and entrypoint are those of the official `caddy`
 Alpine image, so it is a drop-in replacement.
+
+## OVHcloud
+
+`dns ovh` is Dockmesh's own module (`build/ovh`). It takes the settings of
+the community module and adds sign-in with an OAuth2 service account, which
+OVHcloud IAM can limit to one DNS zone:
+
+```caddyfile
+dns ovh {
+	endpoint ovh-eu
+	client_id {env.OVH_CLIENT_ID}
+	client_secret {file./run/secrets/ovh_client_secret}
+}
+```
+
+`application_key`, `application_secret` and `consumer_key` still work in
+place of `client_id` and `client_secret`.
 
 ## How it is built
 

@@ -11,10 +11,10 @@ import (
 	_ "github.com/caddy-dns/cloudflare"
 	_ "github.com/caddy-dns/googleclouddns"
 	_ "github.com/caddy-dns/hetzner/v2"
-	_ "github.com/caddy-dns/ovh"
 	_ "github.com/caddy-dns/route53"
 
 	_ "github.com/dockmesh/caddy/build/duckdns"
+	_ "github.com/dockmesh/caddy/build/ovh"
 )
 
 func main() {

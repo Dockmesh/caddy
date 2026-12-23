@@ -8,8 +8,9 @@ updates:
       caddy-modules:
         patterns: ['*']
     # Without an allow list, version updates cover the direct modules only.
-    # Indirect ones stay at what Caddy and the direct modules require: Caddy
-    # often doesn't compile with newer ones. Security updates cover them all.
+    # Indirect ones only rise with them: Caddy often doesn't compile with
+    # newer ones. Fixes for vulnerable ones come from the daily release run.
+
     # A new Caddy minor is a new track, which needs a Dockmesh release.
     ignore:
       - dependency-name: github.com/caddyserver/caddy/v2

@@ -4,8 +4,8 @@
 #   vulncheck.sh <govulncheck -format json output> <true|false: a new build follows>
 #
 # Prints true when vulnerable code in the binary has a fixed release, else
-# false. Fails when such a fix exists but no new build follows: only a module
-# update can bring it then, and the message names the smallest one.
+# false. Fails when such a fix exists but no new build follows; the message
+# has the command for the smallest module update.
 set -euo pipefail
 
 report="$1"
@@ -34,10 +34,16 @@ while read -r module fixed version osv; do
   echo "$osv $module@$version, fixed in $fixed" >&2
 done <<< "$fixable"
 if [ "$build" = false ]; then
-  # Minimum versions, not go get: that takes them as exact and fails when one
-  # fixed module needs a newer release of another.
-  updates="$(sort -k1,1 -k2,2Vr <<< "$fixable" | awk '$1 != "stdlib" && !seen[$1]++ {printf " -require=%s@%s", $1, $2}')"
-  echo "::error::the canary image has vulnerabilities with fixed releases and no newer Caddy or Go patch exists; build/go.mod needs a module update${updates:+: go mod edit$updates && go mod tidy}" >&2
+  if ! grep -qv '^stdlib ' <<< "$fixable"; then
+    echo "::error::the canary image has vulnerabilities fixed in a newer Go, and no new build follows" >&2
+    exit 1
+  fi
+  # go mod edit sets minimum versions. go get takes them as exact and fails
+  # when one fixed module needs a newer release of another. As in semver, "~"
+  # makes sort -V put v1.2.0-rc.1 below v1.2.0.
+  updates="$(awk '$1 != "stdlib" {v = $2; sub(/-/, "~", v); print $1, v, $2}' <<< "$fixable" |
+    sort -k1,1 -k2,2Vr | awk '!seen[$1]++ {printf " -require=%s@%s", $1, $3}')"
+  echo "::error::the canary image has vulnerabilities with fixed releases, and no new build follows; update the modules: cd build && go mod edit$updates && go mod tidy" >&2
   exit 1
 fi
 echo true

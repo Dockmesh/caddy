@@ -72,14 +72,14 @@ propose Caddy minor updates for the same reason.
 - **Direct modules** (the first `require` block of `build/go.mod`: Caddy,
   the DNS providers and what our own modules import) are updated by
   Dependabot in one pull request.
-- **Indirect modules** stay at the versions Caddy and the direct modules
-  require. Go picks the highest version any of them asks for, so a direct
-  update can still raise an indirect module. They are not updated on their
-  own because Caddy often doesn't compile with newer ones.
+- **Indirect modules** are not updated on their own, because Caddy often
+  doesn't compile with newer ones. Go uses the highest version that Caddy or
+  a direct module requires, so a direct update can still raise one. A module
+  raised for a vulnerability stays raised until Caddy catches up.
 - **Vulnerabilities** are the exception. The daily run scans the published
   canary. When vulnerable code in it has a fixed release and no new Caddy or
-  Go patch exists, the run fails and prints the command that raises only
-  the affected modules to the first fixed version:
+  Go patch exists, the run fails and prints the command that raises the
+  affected modules to the lowest version that fixes them all, for example:
 
   ```sh
   cd build
@@ -87,16 +87,17 @@ propose Caddy minor updates for the same reason.
   ```
 
   The update goes in as a pull request, and CI shows whether Caddy still
-  builds and passes the pipeline tests with it. If Dependabot security
-  updates are enabled for the repository, Dependabot opens such pull
-  requests itself.
+  builds and passes the pipeline tests with it. Dependabot security updates
+  are a repository setting; once enabled, Dependabot opens pull requests for
+  the vulnerabilities GitHub's advisory database lists.
 
-Dependabot's patch and minor updates merge by themselves once every
-pipeline test passed on the PR's head commit (`dependabot-merge.yml`), and
-the merge starts a canary build. Dependabot proposes a release only after
-it is 3 (patch) or 7 (minor) days old. Major updates, updates that add a
-module or change the `go`, `toolchain` or `replace` lines, and updates of
-the Dockerfile, the Actions and the test setup stay manual merges.
+Dependabot's patch and minor updates of the Go modules in `build/` merge by
+themselves once every pipeline test passed on the PR's head commit
+(`dependabot-merge.yml`), and the merge starts a canary build. Dependabot
+proposes a release only after it is 3 (patch) or 7 (minor) days old;
+security updates don't wait. Major updates, updates that add a module or
+change the `go`, `toolchain` or `replace` lines, and updates of the
+Dockerfile, the Actions and the test setup stay manual merges.
 
 ## Pipeline status
 

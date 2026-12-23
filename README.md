@@ -45,8 +45,8 @@ place of `client_id` and `client_secret`.
 - New Caddy and Go patch releases are picked up daily and built, tested,
   signed and published automatically. A known vulnerability that has a
   fixed module release but no new Caddy or Go patch fails the daily run
-  until the modules are updated; one without any fixed release is listed as
-  a warning in the run.
+  until the module is updated (see [Module updates](#module-updates)); one
+  without any fixed release is listed as a warning in the run.
 
 ## Updates
 
@@ -67,13 +67,36 @@ track is 2.11.x) is only reported in `status.json`, because Dockmesh pins
 the track and moving to it needs a Dockmesh release. Dependabot doesn't
 propose Caddy minor updates for the same reason.
 
-Dependabot's patch and minor updates of the Go modules in `build/` merge by
-themselves once every pipeline test passed on the PR's head commit
-(`dependabot-merge.yml`), and the merge starts a canary build. Dependabot
-proposes a release only after it is 3 (patch) or 7 (minor) days old. Major
-updates, updates that add a module or change the `go`, `toolchain` or
-`replace` lines, and updates of the Dockerfile, the Actions and the test
-setup stay manual merges.
+### Module updates
+
+- **Direct modules** (the first `require` block of `build/go.mod`: Caddy,
+  the DNS providers and what our own modules import) are updated by
+  Dependabot in one pull request.
+- **Indirect modules** stay at the versions Caddy and the direct modules
+  require. Go picks the highest version any of them asks for, so a direct
+  update can still raise an indirect module. They are not updated on their
+  own because Caddy often doesn't compile with newer ones.
+- **Vulnerabilities** are the exception. The daily run scans the published
+  canary. When vulnerable code in it has a fixed release and no new Caddy or
+  Go patch exists, the run fails and prints the command that raises only
+  the affected modules to the first fixed version:
+
+  ```sh
+  cd build
+  go mod edit -require=golang.org/x/net@v0.64.0 && go mod tidy
+  ```
+
+  The update goes in as a pull request, and CI shows whether Caddy still
+  builds and passes the pipeline tests with it. If Dependabot security
+  updates are enabled for the repository, Dependabot opens such pull
+  requests itself.
+
+Dependabot's patch and minor updates merge by themselves once every
+pipeline test passed on the PR's head commit (`dependabot-merge.yml`), and
+the merge starts a canary build. Dependabot proposes a release only after
+it is 3 (patch) or 7 (minor) days old. Major updates, updates that add a
+module or change the `go`, `toolchain` or `replace` lines, and updates of
+the Dockerfile, the Actions and the test setup stay manual merges.
 
 ## Pipeline status
 

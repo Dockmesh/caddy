@@ -1,0 +1,31 @@
+{"config": {"protocol_version": "v1.0.0", "scanner_name": "govulncheck", "scanner_version": "v1.11.0", "db": "https://vuln.go.dev", "db_last_modified": "2026-12-16T21:59:06Z", "scan_level": "symbol", "scan_mode": "binary"}}
+{"finding": {"osv": "GO-2026-6824", "fixed_version": "v5.5.0", "trace": [{"module": "github.com/go-chi/chi/v5", "version": "v5.4.0"}]}}
+{"finding": {"osv": "GO-2026-6810", "trace": [{"module": "github.com/go-jose/go-jose/v3", "version": "v3.0.5"}]}}
+{"finding": {"osv": "GO-2026-6811", "trace": [{"module": "github.com/go-jose/go-jose/v3", "version": "v3.0.5"}]}}
+{"finding": {"osv": "GO-2026-6812", "trace": [{"module": "github.com/go-jose/go-jose/v3", "version": "v3.0.5"}]}}
+{"finding": {"osv": "GO-2026-6813", "trace": [{"module": "github.com/go-jose/go-jose/v3", "version": "v3.0.5"}]}}
+{"finding": {"osv": "GO-2026-6865", "fixed_version": "v1.20.2", "trace": [{"module": "github.com/klauspost/compress", "version": "v1.20.1"}]}}
+{"finding": {"osv": "GO-2026-6975", "fixed_version": "v1.47.0", "trace": [{"module": "go.opentelemetry.io/otel", "version": "v1.46.0"}]}}
+{"finding": {"osv": "GO-2026-6974", "fixed_version": "v1.47.0", "trace": [{"module": "go.opentelemetry.io/otel/sdk", "version": "v1.46.0"}]}}
+{"finding": {"osv": "GO-2026-6974", "fixed_version": "v1.47.0", "trace": [{"module": "go.opentelemetry.io/otel/sdk/log", "version": "v0.22.0"}]}}
+{"finding": {"osv": "GO-2026-6974", "fixed_version": "v1.47.0", "trace": [{"module": "go.opentelemetry.io/otel/trace", "version": "v1.46.0"}]}}
+{"finding": {"osv": "GO-2026-5932", "fixed_version": "v0.58.1-0.20261009181718-2f1f834330b2", "trace": [{"module": "golang.org/x/crypto", "version": "v0.57.0"}]}}
+{"finding": {"osv": "GO-2026-6860", "fixed_version": "v0.62.0", "trace": [{"module": "golang.org/x/net", "version": "v0.60.0"}]}}
+{"finding": {"osv": "GO-2026-6866", "fixed_version": "v0.62.0", "trace": [{"module": "golang.org/x/net", "version": "v0.60.0"}]}}
+{"finding": {"osv": "GO-2026-7051", "fixed_version": "v0.64.0", "trace": [{"module": "golang.org/x/net", "version": "v0.60.0"}]}}
+{"finding": {"osv": "GO-2026-7052", "fixed_version": "v0.64.0", "trace": [{"module": "golang.org/x/net", "version": "v0.60.0"}]}}
+{"finding": {"osv": "GO-2026-6974", "trace": [{"module": "go.opentelemetry.io/otel", "version": "v1.46.0", "package": "go.opentelemetry.io/otel/sdk/internal/attrnorm"}]}}
+{"finding": {"osv": "GO-2026-6810", "trace": [{"module": "github.com/go-jose/go-jose/v3", "version": "v3.0.5", "package": "github.com/go-jose/go-jose/v3", "function": "UnmarshalJSON"}]}}
+{"finding": {"osv": "GO-2026-7051", "fixed_version": "v0.64.0", "trace": [{"module": "golang.org/x/net", "version": "v0.60.0", "package": "golang.org/x/net/idna", "function": "ToUnicode"}]}}
+{"finding": {"osv": "GO-2026-6811", "trace": [{"module": "github.com/go-jose/go-jose/v3", "version": "v3.0.5", "package": "github.com/go-jose/go-jose/v3/cipher", "function": "NewCBCHMAC"}]}}
+{"finding": {"osv": "GO-2026-6812", "trace": [{"module": "github.com/go-jose/go-jose/v3", "version": "v3.0.5", "package": "github.com/go-jose/go-jose/v3/json", "function": "MarshalIndent"}]}}
+{"finding": {"osv": "GO-2026-6860", "fixed_version": "v0.62.0", "trace": [{"module": "golang.org/x/net", "version": "v0.60.0", "package": "golang.org/x/net/html", "function": "Parse"}]}}
+{"finding": {"osv": "GO-2026-6974", "trace": [{"module": "go.opentelemetry.io/otel", "version": "v1.46.0", "package": "go.opentelemetry.io/otel/trace", "function": "Start"}]}}
+{"finding": {"osv": "GO-2026-6813", "trace": [{"module": "github.com/go-jose/go-jose/v3", "version": "v3.0.5", "package": "github.com/go-jose/go-jose/v3/json", "function": "Unmarshal"}]}}
+{"finding": {"osv": "GO-2026-6865", "fixed_version": "v1.20.2", "trace": [{"module": "github.com/klauspost/compress", "version": "v1.20.1", "package": "github.com/klauspost/compress/fse", "function": "Compress"}]}}
+{"finding": {"osv": "GO-2026-5932", "fixed_version": "v0.58.1-0.20261009181718-2f1f834330b2", "trace": [{"module": "golang.org/x/crypto", "version": "v0.57.0", "package": "golang.org/x/crypto/openpgp", "function": "org/x/crypto/openpgp/*"}]}}
+{"finding": {"osv": "GO-2026-6975", "fixed_version": "v1.47.0", "trace": [{"module": "go.opentelemetry.io/otel", "version": "v1.46.0", "package": "go.opentelemetry.io/otel/propagation", "function": "Extract"}]}}
+{"finding": {"osv": "GO-2026-7052", "fixed_version": "v0.64.0", "trace": [{"module": "golang.org/x/net", "version": "v0.60.0", "package": "golang.org/x/net/http2", "function": "promoteUndeclaredTrailers"}]}}
+{"finding": {"osv": "GO-2026-6824", "fixed_version": "v5.5.0", "trace": [{"module": "github.com/go-chi/chi/v5", "version": "v5.4.0", "package": "github.com/go-chi/chi/v5/middleware", "function": "SupressNotFound"}]}}
+{"finding": {"osv": "GO-2026-6974", "fixed_version": "v1.47.0", "trace": [{"module": "go.opentelemetry.io/otel/sdk/log", "version": "v0.22.0", "package": "go.opentelemetry.io/otel/sdk/log/internal/attrnorm", "function": "Truncate"}]}}
+{"finding": {"osv": "GO-2026-6866", "fixed_version": "v0.62.0", "trace": [{"module": "golang.org/x/net", "version": "v0.60.0", "package": "golang.org/x/net/html", "function": "Render"}]}}

@@ -38,6 +38,8 @@ jobs:
       - name: Vet the test DNS server
         working-directory: test/fakedns
         run: go vet ./...
+      - name: Test the vulnerability check
+        run: scripts/vulncheck_test.sh
       - name: Lint workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 

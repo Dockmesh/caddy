@@ -105,7 +105,8 @@ gh workflow run release.yml -R Dockmesh/caddy \
 A report for a digest that is no longer the canary changes nothing. The
 reporter reads the manifest afterwards to confirm its result was recorded,
 and reports again if its run ended cancelled or failed (another run may
-have changed the manifest at the same time).
+have changed the manifest at the same time). A `fail` for the stable digest
+is always refused, so it isn't repeated.
 
 Other actions of the same workflow: `promote` (move the canary to stable
 without waiting for the checks; `digest` must be the canary), `kill` (the

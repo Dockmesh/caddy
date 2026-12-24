@@ -36,6 +36,9 @@ var (
 	ErrOlder = errors.New("image is older than the current release of the track")
 	// ErrStale: the request names a digest that is no longer in the channel.
 	ErrStale = errors.New("digest is no longer in the channel")
+	// ErrStable: a check failed for the digest that is already stable. Only
+	// the kill switch withdraws a stable image.
+	ErrStable = errors.New("digest is already stable, a failed check doesn't withdraw it")
 )
 
 // Image keys in Manifest.Images.
@@ -384,8 +387,8 @@ const (
 )
 
 // Report records a canary check. When every required check passed, the
-// canary is promoted. A failure withdraws the digest, and if it already
-// reached stable, stable goes back to its previous digest.
+// canary is promoted. A failure withdraws the canary; once the digest is
+// stable it changes nothing and returns ErrStable.
 func (m *Manifest) Report(image, track, digest, check string, pass bool, now time.Time) (Result, error) {
 	if !slices.Contains(RequiredChecks, check) {
 		return "", fmt.Errorf("unknown check %q", check)
@@ -395,7 +398,10 @@ func (m *Manifest) Report(image, track, digest, check string, pass bool, now tim
 		return "", err
 	}
 	if !pass {
-		if (tr.Canary == nil || tr.Canary.Digest != digest) && (tr.Stable == nil || tr.Stable.Digest != digest) {
+		if tr.Stable != nil && tr.Stable.Digest == digest {
+			return "", fmt.Errorf("check %s failed for %s: %w", check, digest, ErrStable)
+		}
+		if tr.Canary == nil || tr.Canary.Digest != digest {
 			return ResultStale, nil
 		}
 		if err := m.withdraw(image, track, digest, "check "+check+" failed", now); err != nil {

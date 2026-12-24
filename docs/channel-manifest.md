@@ -82,8 +82,9 @@ down except through the kill switch.
 
 - Kill switch: `stable` goes back to its `previous` digest, the bad digest
   is listed under `withdrawn`, and the rollout is halted at 0 %.
-- A canary check that fails withdraws the canary digest. If that digest had
-  already been promoted, the kill switch runs for it as well.
+- A canary check that fails withdraws the canary digest. Once that digest is
+  stable, a failed check changes nothing and the report run ends red: only
+  the kill switch withdraws a stable image.
 - A withdrawn digest never enters a channel again, and the daily build
   doesn't rebuild the same Caddy and Go versions.
 - An image older than the current canary or stable of its track (lower

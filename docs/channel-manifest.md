@@ -82,8 +82,9 @@ down except through the kill switch.
 
 - Kill switch: `stable` goes back to its `previous` digest, the bad digest
   is listed under `withdrawn`, and the rollout is halted at 0 %.
-- A canary check that fails withdraws the canary digest. If that digest had
-  already been promoted, the kill switch runs for it as well.
+- A canary check that fails withdraws the canary digest. Once that digest is
+  stable, a failed check changes nothing and the report run ends red: only
+  the kill switch withdraws a stable image.
 - A withdrawn digest never enters a channel again, and the daily build
   doesn't rebuild the same Caddy and Go versions.
 - An image older than the current canary or stable of its track (lower
@@ -104,7 +105,8 @@ gh workflow run release.yml -R Dockmesh/caddy \
 A report for a digest that is no longer the canary changes nothing. The
 reporter reads the manifest afterwards to confirm its result was recorded,
 and reports again if its run ended cancelled or failed (another run may
-have changed the manifest at the same time).
+have changed the manifest at the same time). A `fail` for the stable digest
+is always refused, so it isn't repeated.
 
 Other actions of the same workflow: `promote` (move the canary to stable
 without waiting for the checks; `digest` must be the canary), `kill` (the

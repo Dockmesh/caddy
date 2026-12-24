@@ -219,14 +219,37 @@ func TestReport(t *testing.T) {
 	}
 }
 
-func TestFailAfterPromotionRollsStableBack(t *testing.T) {
-	m := stableAt(t, false)
-	res, err := m.Report(ImageDockmesh, "2.11.x", dB, "gate", false, t0.Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
+func TestFailNeverWithdrawsStable(t *testing.T) {
+	for _, newerCanary := range []bool{false, true} {
+		m := stableAt(t, false)
+		if newerCanary {
+			if err := m.Canary(ImageDockmesh, "2.11.10", dC, false, nil, t0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, err := m.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, check := range RequiredChecks {
+			if _, err := m.Report(ImageDockmesh, "2.11.x", dB, check, false, t0.Add(time.Hour)); !errors.Is(err, ErrStable) {
+				t.Fatalf("newer canary %t, %s: err = %v, want ErrStable", newerCanary, check, err)
+			}
+		}
+		after, err := m.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(before) {
+			t.Fatalf("newer canary %t: manifest changed:\n%s", newerCanary, after)
+		}
 	}
-	if res != ResultWithdrawn {
-		t.Fatalf("result = %s, want withdrawn", res)
+}
+
+func TestKillAfterPromotionRollsStableBack(t *testing.T) {
+	m := stableAt(t, false)
+	if err := m.Kill(ImageDockmesh, "2.11.x", dB, "broken", t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
 	}
 	tr := m.Images[ImageDockmesh].Tracks["2.11.x"]
 	if tr.Stable.Digest != dA || tr.Stable.Rollout.Percent != 0 || !tr.Stable.Rollout.Halted {
